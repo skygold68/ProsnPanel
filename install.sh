@@ -1,0 +1,242 @@
+#!/bin/bash
+# ============================================================
+#  ProSn Panel Installer  |  نصب‌کننده پنل مدیریت ProSn
+#  Compatible install flow with ShahanPanel
+#  Usage:  bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/install.sh --ipv4)
+#  Tested on: Ubuntu 20.04 / 22.04 / 24.04
+# ============================================================
+
+REPO="skygold68/ProsnPanel"
+BRANCH="main"
+DBNAME="prosn"
+
+red='\033'; green='\033'; yellow='\033'; plain='\033'
+
+info() { echo -e "${green}$1${plain}"; }
+warn() { echo -e "${yellow}$1${plain}"; }
+err()  { echo -e "${red}$1${plain}"; }
+
+export DEBIAN_FRONTEND=noninteractive
+
+# ---------- root check ----------
+if [ "$EUID" -ne 0 ]; then
+    err "Sorry, you need to run this as root"
+    exit 1
+fi
+
+if ! command -v apt-get >/dev/null; then
+    err "Only Ubuntu/Debian Supported"
+    exit 1
+fi
+
+# ---------- read existing admin creds (upgrade-safe, like original) ----------
+olduser=$(mysql -N -e "use ${DBNAME}; select adminuser from setting where id='1';" 2>/dev/null)
+oldpass=$(mysql -N -e "use ${DBNAME}; select adminpassword from setting where id='1';" 2>/dev/null)
+
+echo ""
+echo "=========================================="
+echo "   ProSn Panel Installation | نصب پنل ProSn"
+echo "=========================================="
+echo ""
+
+if [ -n "$olduser" ]; then
+    adminusername="$olduser"
+    adminpassword="$oldpass"
+    warn "Existing installation detected - admin credentials preserved."
+else
+    adminusername="admin"
+    echo -e "\nPlease input Panel admin user."
+    printf "Default user name is \e%s\e, let it blank to use this user name: " "${adminusername}"
+    read -r usernametmp
+    [ -n "${usernametmp}" ] && adminusername="${usernametmp}"
+
+    adminpassword="123456"
+    echo -e "\nPlease input Panel admin password."
+    printf "Default password is \e%s\e, let it blank to use this password : " "${adminpassword}"
+    read -r passwordtmp
+    [ -n "${passwordtmp}" ] && adminpassword="${passwordtmp}"
+
+    if [ "${adminusername}" = "root" ]; then
+        err "Do not use 'root' as panel username!"
+        exit 1
+    fi
+    if ! printf '%s' "${adminusername}" | grep -qE '^[a-zA-Z][a-zA-Z0-9._-]{0,31}$'; then
+        err "Admin username must start with a letter and contain only letters, digits, . _ - (max 32 chars)"
+        exit 1
+    fi
+fi
+
+# ---------- current ssh port ----------
+sed -i 's/#Port 22/Port 22/' /etc/ssh/sshd_config 2>/dev/null
+po=$(grep "^Port" /etc/ssh/sshd_config | head -n1)
+sshport=$(echo "$po" | sed 's/Port //g' | tr -dc '0-9')
+[ -z "$sshport" ] && sshport=22
+
+# ---------- packages ----------
+info "[1/9] Updating packages..."
+apt-get update -y -qq
+
+info "[2/9] Installing Apache / MariaDB / PHP / tools..."
+apt-get install -y -qq apache2 mariadb-server curl wget unzip zip net-tools lsof \
+    nethogs vnstat qrencode jq cron iptables-persistent >/dev/null 2>&1
+
+# PHP: try 8.1 (like original), fallback to distro PHP
+phpver="php8.1"
+if ! apt-get install -y -qq php8.1 libapache2-mod-php8.1 php8.1-mysql php8.1-curl php8.1-xml php8.1-mbstring php8.1-zip php8.1-sqlite3 php8.1-cgi >/dev/null 2>&1; then
+    add-apt-repository -y ppa:ondrej/php >/dev/null 2>&1
+    apt-get update -y -qq
+    if ! apt-get install -y -qq php8.1 libapache2-mod-php8.1 php8.1-mysql php8.1-curl php8.1-xml php8.1-mbstring php8.1-zip php8.1-sqlite3 php8.1-cgi >/dev/null 2>&1; then
+        phpver="php"
+        apt-get install -y -qq php libapache2-mod-php php-mysql php-curl php-xml php-mbstring php-zip php-sqlite3 php-cgi >/dev/null 2>&1
+    fi
+fi
+a2enmod php8.1 >/dev/null 2>&1
+a2enmod php >/dev/null 2>&1
+phpbin=$(command -v php)
+[ -z "$phpbin" ] && { err "PHP installation failed"; exit 1; }
+info "PHP installed: $($phpbin -v | head -n1 | awk '{print $1, $2}')"
+
+# ---------- download source ----------
+info "[3/9] Downloading panel source from github.com/${REPO} ..."
+rm -rf /tmp/prosn-src /tmp/prosn.zip
+wget -q -4 -O /tmp/prosn.zip "https://github.com/${REPO}/archive/refs/heads/${BRANCH}.zip"
+if [ ! -s /tmp/prosn.zip ]; then
+    err "Download failed - check repository name/branch"
+    exit 1
+fi
+unzip -q -o /tmp/prosn.zip -d /tmp/prosn-src
+SRC=$(find /tmp/prosn-src -maxdepth 1 -type d | tail -n1)
+[ -z "$SRC" ] && { err "Unzip failed"; exit 1; }
+
+# ---------- deploy files ----------
+info "[4/9] Deploying files..."
+rm -rf /var/www/html/p /var/www/html/user /var/www/html/apiV1
+mkdir -p /var/www/html/p/backup /var/www/html/p/log /var/www/html/apiV1
+cp -r "${SRC}/panel/." /var/www/html/p/
+cp -r "${SRC}/user/."  /var/www/html/user/
+cp "${SRC}/api/api.php" /var/www/html/apiV1/api.php
+cp "${SRC}/bin/prosn"   /usr/local/bin/prosn
+chmod a+rx /usr/local/bin/prosn /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
+
+cat > /usr/local/bin/listen << 'EOF'
+sudo lsof -i -P -n | grep -E '(LISTEN|UDP.*:)'
+EOF
+chmod a+rx /usr/local/bin/listen
+
+# default page -> panel
+cat > /var/www/html/index.html << 'EOF'
+<meta http-equiv="refresh" content="0;url=/p/" />
+EOF
+
+# ---------- config.php placeholders (escape sed specials first) ----------
+info "[5/9] Writing configuration..."
+safe_sed() {
+    printf '%s' "$1" | sed -e 's/[\\/&]/\\&/g'
+}
+sed -i "s/__MYSQLUSER__/$(safe_sed "${adminusername}")/g" /var/www/html/p/config.php
+sed -i "s/__MYSQLPASS__/$(safe_sed "${adminpassword}")/g" /var/www/html/p/config.php
+sed -i "s/__SSHPORT__/${sshport}/g"                 /var/www/html/p/config.php
+
+# ---------- database ----------
+info "[6/9] Creating database..."
+systemctl enable mariadb >/dev/null 2>&1
+systemctl restart mariadb
+mysql -e "CREATE DATABASE IF NOT EXISTS ${DBNAME} DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+mysql -e "DROP USER IF EXISTS '${adminusername}'@'localhost';"
+mysql -e "CREATE USER '${adminusername}'@'localhost' IDENTIFIED BY '${adminpassword}';"
+mysql -e "GRANT ALL PRIVILEGES ON ${DBNAME}.* TO '${adminusername}'@'localhost';"
+mysql -e "FLUSH PRIVILEGES;"
+mysql "${DBNAME}" < "${SRC}/schema.sql"
+mysql -e "use ${DBNAME}; UPDATE setting SET adminuser='${adminusername}', adminpassword='${adminpassword}' WHERE id=1;"
+info "Database created."
+
+# ---------- permissions ----------
+info "[7/9] Granting permissions..."
+cat > /etc/sudoers.d/prosn << 'EOF'
+# ProSn Panel - allowed commands for web server user
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/useradd
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/adduser
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/userdel
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/chpasswd
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/passwd
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/pkill
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/kill
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/killall
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/pgrep
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/who
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/cat
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/sed
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/lsof
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/lsof
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/netstat
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/vnstat
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/nethogs
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/nethogs
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/sbin/nethogs
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/mysqldump
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/qrencode
+www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart sshd
+www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart apache2
+EOF
+chmod 440 /etc/sudoers.d/prosn
+visudo -c >/dev/null 2>&1 || { err "Sudoers syntax error!"; rm -f /etc/sudoers.d/prosn; exit 1; }
+
+chown -R www-data:www-data /var/www/html/p /var/www/html/user /var/www/html/apiV1
+chmod -R 775 /var/www/html/p/backup /var/www/html/p/log
+touch /var/www/html/p/banner.txt
+chown www-data:www-data /var/www/html/p/banner.txt
+
+# memory limit like original
+phpdir=$(php -i 2>/dev/null | grep -oP '/etc/php/\d+\.\d+/apache2/php\.ini' | head -n1)
+if [ -n "$phpdir" ] && [ -f "$phpdir" ]; then
+    sed -i 's/^memory_limit = .*/memory_limit = 512M/' "$phpdir"
+    sed -i 's/^session.gc_maxlifetime = .*/session.gc_maxlifetime = 86400/' "$phpdir"
+fi
+
+# ---------- sshd banner ----------
+info "[8/9] Configuring SSH..."
+if ! grep -q "^Banner /var/www/html/p/banner.txt" /etc/ssh/sshd_config; then
+    echo "Banner /var/www/html/p/banner.txt" >> /etc/ssh/sshd_config
+fi
+systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null
+
+# ---------- cron ----------
+info "[9/9] Setting cronjobs..."
+(crontab -l 2>/dev/null | grep -v '/p/expire.php' | grep -v '/p/posttraffic.php' | grep -v '/p/killusers.sh' | grep -v '/p/autobackup.php' ;
+cat << 'CRONEOF'
+* * * * * php /var/www/html/p/expire.php >/dev/null 2>&1
+* * * * * php /var/www/html/p/posttraffic.php >/dev/null 2>&1
+* * * * * bash /var/www/html/p/killusers.sh >/dev/null 2>&1
+0 * * * * php /var/www/html/p/autobackup.php >/dev/null 2>&1
+CRONEOF
+) | crontab -
+
+timedatectl set-timezone Asia/Tehran 2>/dev/null
+a2enmod rewrite >/dev/null 2>&1
+phpver_mod=$($phpbin -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')
+a2enmod "php${phpver_mod}" >/dev/null 2>&1 || a2enmod php >/dev/null 2>&1 || true
+systemctl restart apache2
+
+# first backup
+nowdate=$(date +"%Y-%m-%d-%H-%M-%S")
+mysqldump -u root "${DBNAME}" > "/var/www/html/p/backup/${nowdate}-install.sql" 2>/dev/null
+chown www-data:www-data "/var/www/html/p/backup/${nowdate}-install.sql"
+
+rm -rf /tmp/prosn-src /tmp/prosn.zip
+
+ipv4=$(curl -4 -s --max-time 5 ipv4.icanhazip.com)
+echo ""
+info "============================================"
+info "  ProSn Panel Installed Successfully! :)"
+info "============================================"
+echo ""
+printf "Panel Link    : http://%s/p\n" "$ipv4"
+printf "API Endpoint  : http://%s/apiV1/api.php\n" "$ipv4"
+printf "User Panel    : http://%s/user/\n" "$ipv4"
+printf "UserName      : \e%s\e\n" "${adminusername}"
+printf "Password      : \e%s\e\n" "${adminpassword}"
+printf "SSH Port      : \e%s\e\n" "$sshport"
+echo ""
+echo -e "Now you can use the ${green}prosn${plain} and ${green}listen${plain} commands in terminal."
+echo -e "API: create a token in Settings > توکن API, then POST methods to /apiV1/api.php"
+echo ""
