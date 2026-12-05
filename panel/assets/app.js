@@ -1,0 +1,176 @@
+/* ProSn Panel | داشبورد - جاوااسکریپت اپلیکیشن */
+(function () {
+  'use strict';
+
+  const CSRF = window.CSRF;
+  const modalAdd  = new bootstrap.Modal('#modalAddUser');
+  const modalBulk = new bootstrap.Modal('#modalBulk');
+  const modalEdit = new bootstrap.Modal('#modalEdit');
+  const modalRenew = new bootstrap.Modal('#modalRenew');
+  const modalQr   = new bootstrap.Modal('#modalQr');
+
+  /* ---------- toast ---------- */
+  function toast(msg, ok = true) {
+    const el = document.createElement('div');
+    el.className = 'toast align-items-center border-0 ' + (ok ? 'bg-success' : 'bg-danger') + ' text-white';
+    el.innerHTML = '<div class="d-flex"><div class="toast-body">' + msg + '</div>' +
+      '<button type="button" class="btn-close btn-close-white me-auto m-auto" data-bs-dismiss="toast"></button></div>';
+    document.getElementById('toastBox').appendChild(el);
+    const t = new bootstrap.Toast(el, { delay: 4000 });
+    t.show();
+    el.addEventListener('hidden.bs.toast', () => el.remove());
+  }
+
+  /* ---------- post helper ---------- */
+  function post(data) {
+    data.csrf = CSRF;
+    const body = new URLSearchParams();
+    for (const k in data) body.append(k, data[k]);
+    return fetch('ajax.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' },
+      body: body.toString()
+    }).then(r => r.json()).catch(() => ({ ok: false, error: 'خطای شبکه' }));
+  }
+
+  /* ---------- show/hide password on click ---------- */
+  document.querySelectorAll('.user-pass').forEach(el => {
+    el.addEventListener('click', () => {
+      const shown = el.dataset.shown === '1';
+      el.textContent = shown ? '••••••' : el.dataset.pass;
+      el.dataset.shown = shown ? '0' : '1';
+    });
+  });
+
+  /* ---------- add user ---------- */
+  document.getElementById('btnAddUser').addEventListener('click', () => {
+    const f = document.getElementById('formAddUser');
+    const fd = new FormData(f);
+    post({
+      action: 'adduser',
+      username: fd.get('username'),
+      password: fd.get('password'),
+      email: fd.get('email') || '',
+      mobile: fd.get('mobile') || '',
+      multiuser: fd.get('multiuser') || 1,
+      traffic_gb: fd.get('traffic_gb') || 0,
+      days: fd.get('days') || 0,
+      finishdate: fd.get('finishdate') || '',
+      firstconn: fd.get('firstconn') === 'on' ? 1 : 0
+    }).then(r => {
+      if (r.ok) { toast(r.message); modalAdd.hide(); setTimeout(() => location.reload(), 900); }
+      else toast(r.error, false);
+    });
+  });
+
+  /* ---------- bulk users ---------- */
+  document.getElementById('btnBulk').addEventListener('click', () => {
+    const f = document.getElementById('formBulk');
+    const fd = new FormData(f);
+    post({
+      action: 'addbulk',
+      count: fd.get('count'),
+      prefix: fd.get('prefix'),
+      passmode: fd.get('passmode'),
+      fixedpass: fd.get('fixedpass') || '',
+      traffic_gb: fd.get('traffic_gb') || 0,
+      days: fd.get('days') || 0,
+      multiuser: fd.get('multiuser') || 1
+    }).then(r => {
+      if (r.ok) {
+        toast(r.message);
+        if (r.failed && r.failed.length) toast('ناموفق: ' + r.failed.join(', '), false);
+        modalBulk.hide();
+        setTimeout(() => location.reload(), 1200);
+      } else toast(r.error, false);
+    });
+  });
+
+  /* ---------- row buttons ---------- */
+  document.querySelectorAll('tr[data-username]').forEach(tr => {
+    const u = tr.dataset.username;
+
+    tr.querySelector('.op-edit')?.addEventListener('click', () => {
+      const form = document.getElementById('formEdit');
+      form.querySelector('[name=username]').value = u;
+      form.querySelector('[name=password]').value = '';
+      form.querySelector('[name=mobile]').value = tr.children[3].textContent.trim().split('\n')[0];
+      form.querySelector('[name=email]').value = '';
+      document.getElementById('editTitle').textContent = '(' + u + ')';
+      modalEdit.show();
+    });
+
+    tr.querySelector('.op-renew')?.addEventListener('click', () => {
+      document.getElementById('renewUser').value = u;
+      document.getElementById('renewTitle').textContent = '(' + u + ')';
+      modalRenew.show();
+    });
+
+    tr.querySelector('.op-suspend')?.addEventListener('click', () => {
+      const suspended = tr.querySelector('.op-suspend').classList.contains('op-unsuspend');
+      post({ action: suspended ? 'unsuspenduser' : 'suspenduser', username: u }).then(r => {
+        toast(r.message || r.error, !!r.ok);
+        if (r.ok) setTimeout(() => location.reload(), 800);
+      });
+    });
+
+    tr.querySelector('.op-reset')?.addEventListener('click', () => {
+      post({ action: 'resettraffic', username: u }).then(r => {
+        toast(r.message || r.error, !!r.ok);
+        if (r.ok) setTimeout(() => location.reload(), 800);
+      });
+    });
+
+    tr.querySelector('.op-qr')?.addEventListener('click', () => {
+      post({ action: 'qr', username: u }).then(r => {
+        if (r.ok) {
+          document.getElementById('qrTitle').textContent = '(' + u + ')';
+          document.getElementById('qrImg').src = r.img;
+          document.getElementById('qrLink').textContent = r.link;
+          modalQr.show();
+        } else toast(r.error, false);
+      });
+    });
+
+    tr.querySelector('.op-del')?.addEventListener('click', () => {
+      if (!confirm('کاربر «' + u + '» و حساب سیستمش کامل حذف شود؟')) return;
+      post({ action: 'deleteuser', username: u }).then(r => {
+        toast(r.message || r.error, !!r.ok);
+        if (r.ok) setTimeout(() => location.reload(), 800);
+      });
+    });
+  });
+
+  /* ---------- edit save ---------- */
+  document.getElementById('btnEditSave').addEventListener('click', () => {
+    const f = document.getElementById('formEdit');
+    const fd = new FormData(f);
+    post({
+      action: 'edituser',
+      username: fd.get('username'),
+      password: fd.get('password') || '',
+      email: fd.get('email') || '',
+      mobile: fd.get('mobile') || '',
+      multiuser: fd.get('multiuser') || '',
+      traffic_gb: fd.get('traffic_gb') || '',
+      finishdate: fd.get('finishdate') || ''
+    }).then(r => {
+      toast(r.message || r.error, !!r.ok);
+      if (r.ok) { modalEdit.hide(); setTimeout(() => location.reload(), 800); }
+    });
+  });
+
+  /* ---------- renew options ---------- */
+  document.querySelectorAll('.renew-opt').forEach(btn => {
+    btn.addEventListener('click', () => {
+      post({
+        action: 'renewuser',
+        username: document.getElementById('renewUser').value,
+        months: btn.dataset.months
+      }).then(r => {
+        toast(r.message || r.error, !!r.ok);
+        if (r.ok) { modalRenew.hide(); setTimeout(() => location.reload(), 900); }
+      });
+    });
+  });
+})();
