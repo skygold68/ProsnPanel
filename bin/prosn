@@ -1,0 +1,163 @@
+#!/bin/bash
+# ============================================================
+#  ProSn Panel CLI Menu  |  منوی مدیریت پنل در ترمینال
+#  Usage: prosn   (must run as root)
+# ============================================================
+
+RED='\033'; GREEN='\033'; YELLOW='\033'; BLUE='\033'; NC='\033'
+
+CONFIG=/var/www/html/p/config.php
+[ -f "$CONFIG" ] || { echo -e "${RED}Panel config not found at $CONFIG${NC}"; exit 1; }
+
+if [ "$EUID" -ne 0 ]; then
+    echo -e "${RED}Sorry, you need to run this as root${NC}"
+    exit 1
+fi
+
+DBUSER=$(grep -oP "\\\$DB_USER\\s*=\\s*'\\K[^']+" "$CONFIG" | head -n1)
+DBPASS=$(grep -oP "\\\$DB_PASS\\s*=\\s*'\\K[^']+" "$CONFIG" | head -n1)
+
+Q() { mysql -u"$DBUSER" -p"$DBPASS" prosn -N -e "$1" 2>/dev/null; }
+
+SERVER_IP=$(curl -4 -s --max-time 5 ipv4.icanhazip.com)
+SSHPORT=$(Q "select sshport from setting where id=1")
+PANEL_USER=$(Q "select adminuser from setting where id=1")
+
+show_users() {
+    echo ""
+    echo -e "${BLUE}ID | Username | Pass | Start | Finish | Traffic(Limit MB) | Used MB | Status${NC}"
+    Q "select id, username, password, IFNULL(startdate,'-'), IFNULL(finishdate,'-'), traffic, upload+download, enable from users" | while IFS=$'\t' read -r id u p s f t used en; do
+        st="Active"; [ "$en" = "false" ] && st="Deactive"
+        [ "$f" != "-" ] && [ "$f" != "2100-01-01" ] && [ "$(date +%s -d "$f" 2>/dev/null || echo 0)" -lt "$(date +%s)" ] && st="Expired"
+        printf "%-4s %-16s %-14s %-12s %-12s %-10s %-10s %s\n" "$id" "$u" "$p" "$s" "$f" "$t" "$used" "$st"
+    done
+}
+
+add_user() {
+    read -rp "Username: " u
+    read -rp "Password: " p
+    read -rp "Traffic GB (0 = unlimited): " tg
+    read -rp "Days (0 = no expiry): " d
+    read -rp "Multi user (default 1): " mu
+    tg=${tg:-0}; d=${d:-0}; mu=${mu:-1}
+    mb=$(( tg * 1024 ))
+    php -r '
+        require "/var/www/html/p/db.php";
+        require "/var/www/html/p/functions.php";
+        $r = prosn_create_user($argv[1], $argv[2], [
+            "traffic" => (int)$argv[3], "days" => (int)$argv[4], "multiuser" => (int)$argv[5]
+        ]);
+        echo $r["ok"] ? "OK" : $r["error"], "\n";
+    ' "$u" "$p" "$mb" "$d" "$mu"
+}
+
+del_user() {
+    show_users
+    read -rp "Username to delete: " u
+    php -r '
+        require "/var/www/html/p/db.php";
+        require "/var/www/html/p/functions.php";
+        prosn_delete_user($argv[1]);
+        echo "Deleted\n";
+    ' "$u"
+}
+
+online_list() {
+    echo ""
+    echo -e "${BLUE}Online users:${NC}"
+    sudo /usr/bin/who
+    echo ""
+    echo -e "Count: $(sudo /usr/bin/who 2>/dev/null | grep -cE "^\S+" || echo 0)"
+}
+
+renew_user() {
+    read -rp "Username: " u
+    echo "1) 1 month   2) 2 months   3) 3 months   6) 6 months   12) 12 months"
+    read -rp "Option: " m
+    php -r '
+        require "/var/www/html/p/db.php";
+        $u = $argv[1]; $months = (int)$argv[2];
+        $row = db_fetch_one("SELECT finishdate FROM users WHERE username = ?", "s", [$u]);
+        if (!$row) { echo "User not found\n"; exit(1); }
+        $base = $row["finishdate"] ? strtotime($row["finishdate"]) : time();
+        if ($base < time()) $base = time();
+        $nf = date("Y-m-d", strtotime("+{$months} month", $base));
+        db_exec("UPDATE users SET finishdate = ?, enable = 'true' WHERE username = ?", "ss", [$nf, $u]);
+        echo "Renewed until {$nf}\n";
+    ' "$u" "$m" 2>/dev/null || echo -e "${RED}Failed${NC}"
+}
+
+reset_traffic() {
+    read -rp "Username: " u
+    php -r '
+        require "/var/www/html/p/db.php";
+        db_exec("UPDATE users SET upload = 0, download = 0 WHERE username = ?", "s", [$argv[1]]);
+        echo "Traffic reset\n";
+    ' "$u"
+}
+
+toggle_user() {
+    read -rp "Username: " u
+    en=$(php -r '
+        require "/var/www/html/p/db.php";
+        $r = db_fetch_value("SELECT enable FROM users WHERE username = ?", "s", [$argv[1]]);
+        echo $r ?: "notfound";
+    ' "$u")
+    if [ "$en" = "true" ]; then
+        php -r '
+            require "/var/www/html/p/db.php";
+            require "/var/www/html/p/functions.php";
+            prosn_suspend_user($argv[1]);
+        ' "$u"
+        echo -e "${YELLOW}User suspended${NC}"
+    elif [ "$en" = "false" ]; then
+        php -r '
+            require "/var/www/html/p/db.php";
+            require "/var/www/html/p/functions.php";
+            prosn_unsuspend_user($argv[1]);
+        ' "$u"
+        echo -e "${GREEN}User unsuspended${NC}"
+    else
+        echo -e "${RED}User not found${NC}"
+    fi
+}
+
+panel_info() {
+    echo ""
+    echo -e "${GREEN}Panel Link :${NC} http://${SERVER_IP}/p"
+    echo -e "${GREEN}API Endpoint:${NC} http://${SERVER_IP}/apiV1/api.php"
+    echo -e "${GREEN}Admin User :${NC} ${PANEL_USER}"
+    echo -e "${GREEN}SSH Port   :${NC} ${SSHPORT:-22}"
+    echo ""
+}
+
+while true; do
+    clear
+    echo -e "${GREEN}###############################################${NC}"
+    echo -e "${GREEN}#        ProSn Panel - Menu                   #${NC}"
+    echo -e "${GREEN}#        پنل مدیریت ProSn                     #${NC}"
+    echo -e "${GREEN}###############################################${NC}"
+    echo " 1) List users          نمایش کاربران"
+    echo " 2) Add user            افزودن کاربر"
+    echo " 3) Delete user         حذف کاربر"
+    echo " 4) Online users        کاربران آنلاین"
+    echo " 5) Renew user          تمدید اشتراک"
+    echo " 6) Reset traffic       بازنشانی ترافیک"
+    echo " 7) Suspend/Unsuspend   تعلیق / رفع تعلیق"
+    echo " 8) Panel info          اطلاعات پنل"
+    echo " 0) Exit                خروج"
+    echo ""
+    read -rp "Choose / گزینه: " opt
+    case $opt in
+        1) show_users; read -rp "Enter to continue..." _ ;;
+        2) add_user;     read -rp "Enter to continue..." _ ;;
+        3) del_user;     read -rp "Enter to continue..." _ ;;
+        4) online_list;  read -rp "Enter to continue..." _ ;;
+        5) renew_user;   read -rp "Enter to continue..." _ ;;
+        6) reset_traffic; read -rp "Enter to continue..." _ ;;
+        7) toggle_user;  read -rp "Enter to continue..." _ ;;
+        8) panel_info;   read -rp "Enter to continue..." _ ;;
+        0) exit 0 ;;
+        *) ;;
+    esac
+done
