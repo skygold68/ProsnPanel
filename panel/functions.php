@@ -18,7 +18,24 @@ function sx(string $cmd)
 function create_system_user(string $username, string $password): bool
 {
     $u = escapeshellarg($username);
-    sx('/usr/sbin/useradd -m -s /bin/bash ' . $u);
+    $p = escapeshellarg($password);
+
+    /* preferred: root helper — creates the account with the tunnel-only
+     * shell, adds it to the "jailed" group (sshd ForceCommand /bin/false),
+     * sets the password and protects the DB credentials file */
+    if (is_file('/usr/local/bin/prosn-useradd')) {
+        $rc = 0; $out = [];
+        exec('sudo /usr/local/bin/prosn-useradd ' . $u . ' ' . $p . ' 2>/dev/null', $out, $rc);
+        if ($rc === 0 && system_user_exists($username)) {
+            return true;
+        }
+    }
+
+    /* fallback: direct commands (installs that have not been upgraded yet).
+     * -M like the original panel: tunnel users get no home directory.
+     * jailed group only if it exists (ForceCommand must be active too). */
+    $jailed = trim((string)shell_exec('getent group jailed 2>/dev/null')) !== '';
+    sx('/usr/sbin/useradd -M -s /bin/sh ' . ($jailed ? '-G jailed ' : '') . $u);
     if (!system_user_exists($username)) {
         return false;
     }
@@ -37,10 +54,32 @@ function set_system_password(string $username, string $password): bool
     return $rc === 0;
 }
 
-function delete_system_user(string $username): void
+function delete_system_user(string $username): bool
 {
     $u = escapeshellarg($username);
-    sx('/usr/sbin/userdel -r ' . $u);
+
+    /* preferred: root helper — kills every session of the user first,
+     * then userdel -f -r with retries.  Without the kill step userdel
+     * refuses ("user is currently used by process N") whenever an SSH
+     * tunnel session is still alive and the account silently survives. */
+    if (is_file('/usr/local/bin/prosn-userdel')) {
+        $rc = 0; $out = [];
+        exec('sudo /usr/local/bin/prosn-userdel ' . $u . ' 2>/dev/null', $out, $rc);
+        if ($rc === 0 && !system_user_exists($username)) {
+            return true;
+        }
+    }
+
+    /* fallback: kill everything of the user, wait, force remove, verify */
+    sx('/usr/bin/pkill -KILL -u ' . $u);
+    usleep(400000);
+    sx('/usr/sbin/userdel -f -r ' . $u);
+    if (system_user_exists($username)) {
+        sx('/usr/bin/pkill -KILL -u ' . $u);
+        usleep(400000);
+        sx('/usr/sbin/userdel -f -r ' . $u);
+    }
+    return !system_user_exists($username);
 }
 
 function lock_system_user(string $username): void
@@ -341,10 +380,18 @@ function prosn_unsuspend_user(string $username): void
     unlock_system_user($username);
 }
 
-function prosn_delete_user(string $username): void
+function prosn_delete_user(string $username): bool
 {
-    delete_system_user($username);
+    /* cut the tunnel immediately so no new traffic flows during the delete,
+     * remove the account (kill + userdel with retries), then cut again to
+     * catch clients that reconnected inside the window.  A tunnel client
+     * with live processes makes plain `userdel` fail silently — that was
+     * the reason deleted users could still connect. */
+    kill_user_sessions($username);
+    $ok = delete_system_user($username);
+    kill_user_sessions($username);
     db_exec("DELETE FROM users WHERE username = ?", 's', [$username]);
+    return $ok;
 }
 
 /* ------------------------------------------------------------
