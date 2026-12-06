@@ -1,148 +1,155 @@
 #!/bin/bash
 # ============================================================
-#  ProSn Panel CLI Menu  |  منوی مدیریت پنل در ترمینال
-#  Usage: prosn   (must run as root)
+#  ProSn Panel CLI  |  کنسول مدیریت پنل در ترمینال
+#  Usage: prosn            (menu — must run as root)
+#         prosn ssl        (install SSL for a domain)
 # ============================================================
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+# ====================== Colors ======================
+RED="\e[31m"
+GREEN="\e[32m"
+YELLOW="\e[33m"
+BLUE="\e[34m"
+CYAN="\e[36m"
+MAGENTA="\e[35m"
+BOLD="\e[1m"
+ENDCOLOR="\e[0m"
 
 CONFIG=/var/www/html/p/config.php
-[ -f "$CONFIG" ] || { echo -e "${RED}Panel config not found at $CONFIG${NC}"; exit 1; }
+[ -f "$CONFIG" ] || { echo -e "${RED}Panel config not found at $CONFIG${ENDCOLOR}"; exit 1; }
 
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${RED}Sorry, you need to run this as root${NC}"
-    exit 1
-fi
-
+# ====================== System Info ======================
 DBUSER=$(grep -oP "\\\$DB_USER\\s*=\\s*'\\K[^']+" "$CONFIG" | head -n1)
 DBPASS=$(grep -oP "\\\$DB_PASS\\s*=\\s*'\\K[^']+" "$CONFIG" | head -n1)
+DBNAME=$(grep -oP "\\\$DB_NAME\\s*=\\s*'\\K[^']+" "$CONFIG" | head -n1)
+[ -z "$DBNAME" ] && DBNAME="prosn"
+Q() { mysql -u"$DBUSER" -p"$DBPASS" "$DBNAME" -N -e "$1" 2>/dev/null; }
 
-Q() { mysql -u"$DBUSER" -p"$DBPASS" prosn -N -e "$1" 2>/dev/null; }
+ipv4=$(curl --connect-timeout 5 -s ipv4.icanhazip.com)
+ipv6=$(curl --connect-timeout 5 -s ipv6.icanhazip.com 2>/dev/null || echo "Not Available")
+po=$(grep "^Port" /etc/ssh/sshd_config)
+port=${po#Port }
+panelversion=$(cat /var/www/html/p/versionp.txt 2>/dev/null || echo "Unknown")
+panelport=$(sudo lsof -i -P -n | grep apache2 | awk '{print $9}' | head -n1 | sed 's/[^0-9]*//g')
+adminuser=$(Q "SELECT adminuser FROM setting WHERE id='1';")
+adminpass=$(Q "SELECT adminpassword FROM setting WHERE id='1';")
+usercount=$(Q "SELECT COUNT(*) FROM users;")
+cpuarch=$(uname -i)
+linuxversion=$(lsb_release -sd 2>/dev/null || echo "Unknown")
 
-SERVER_IP=$(curl -4 -s --max-time 5 ipv4.icanhazip.com)
-SSHPORT=$(Q "select sshport from setting where id=1")
-PANEL_USER=$(Q "select adminuser from setting where id=1")
+REPO="skygold68/ProsnPanel"
+BRANCH="main"
+INSTALLER="https://raw.githubusercontent.com/${REPO}/${BRANCH}/install.sh"
+OSS="https://raw.githubusercontent.com/HamedAp/Ssh-User-management/main"
 
-show_users() {
-    echo ""
-    echo -e "${BLUE}ID | Username | Pass | Start | Finish | Traffic(Limit MB) | Used MB | Status${NC}"
-    Q "select id, username, password, IFNULL(startdate,'-'), IFNULL(finishdate,'-'), traffic, upload+download, enable from users" | while IFS=$'\t' read -r id u p s f t used en; do
-        st="Active"; [ "$en" = "false" ] && st="Deactive"
-        [ "$f" != "-" ] && [ "$f" != "2100-01-01" ] && [ "$(date +%s -d "$f" 2>/dev/null || echo 0)" -lt "$(date +%s)" ] && st="Expired"
-        printf "%-4s %-16s %-14s %-12s %-12s %-10s %-10s %s\n" "$id" "$u" "$p" "$s" "$f" "$t" "$used" "$st"
-    done
-}
-
-add_user() {
-    read -rp "Username: " u
-    read -rp "Password: " p
-    read -rp "Traffic GB (0 = unlimited): " tg
-    read -rp "Days (0 = no expiry): " d
-    read -rp "Multi user (default 1): " mu
-    tg=${tg:-0}; d=${d:-0}; mu=${mu:-1}
-    mb=$(( tg * 1024 ))
-    php -r '
-        require "/var/www/html/p/db.php";
-        require "/var/www/html/p/functions.php";
-        $r = prosn_create_user($argv[1], $argv[2], [
-            "traffic" => (int)$argv[3], "days" => (int)$argv[4], "multiuser" => (int)$argv[5]
-        ]);
-        echo $r["ok"] ? "OK" : $r["error"], "\n";
-    ' "$u" "$p" "$mb" "$d" "$mu"
-}
-
-del_user() {
-    show_users
-    read -rp "Username to delete: " u
-    php -r '
-        require "/var/www/html/p/db.php";
-        require "/var/www/html/p/functions.php";
-        prosn_delete_user($argv[1]);
-        echo "Deleted\n";
-    ' "$u"
-}
-
-online_list() {
-    echo ""
-    echo -e "${BLUE}Online users (active SSH connections):${NC}"
-    port=$(Q "select sshport from setting where id=1"); port=${port:-22}
-    if command -v lsof >/dev/null 2>&1; then
-        lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED 2>/dev/null \
-            | awk 'tolower($1) ~ /^sshd/ && tolower($3) != "root" { ip=$9; sub(/.*->/,"",ip); sub(/:[0-9]+$/,"",ip); print $3, ip }' \
-            | sort -u
-        count=$(lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED 2>/dev/null | awk 'tolower($1) ~ /^sshd/ && tolower($3) != "root" { print $3 "->" $9 }' | sort -u | wc -l)
+uninstall_prosn() {
+    printf "Are you sure uninstall ProSn? (y/n) "
+    printf "\n"
+    read -p "(Default: n):" answer
+    [ -z ${answer} ] && answer="n"
+    if [ "${answer}" == "y" ] || [ "${answer}" == "Y" ]; then
+        rm -fr /var/www/html/*
+        mysql -e "drop database ${DBNAME};"
+        clear
+        echo "ProSn uninstall successfully!"
     else
-        sudo /usr/bin/who
-        count=$(sudo /usr/bin/who 2>/dev/null | grep -cE "^\S+" || echo 0)
+        clear
+        echo
+        echo "uninstall cancelled, nothing to do..."
+        echo
     fi
-    echo ""
-    echo -e "Count: ${count:-0}"
 }
 
-renew_user() {
-    read -rp "Username: " u
-    echo "1) 1 month   2) 2 months   3) 3 months   6) 6 months   12) 12 months"
-    read -rp "Option: " m
-    php -r '
-        require "/var/www/html/p/db.php";
-        $u = $argv[1]; $months = (int)$argv[2];
-        $row = db_fetch_one("SELECT finishdate FROM users WHERE username = ?", "s", [$u]);
-        if (!$row) { echo "User not found\n"; exit(1); }
-        $base = $row["finishdate"] ? strtotime($row["finishdate"]) : time();
-        if ($base < time()) $base = time();
-        $nf = date("Y-m-d", strtotime("+{$months} month", $base));
-        db_exec("UPDATE users SET finishdate = ?, enable = 'true' WHERE username = ?", "ss", [$nf, $u]);
-        echo "Renewed until {$nf}\n";
-    ' "$u" "$m" 2>/dev/null || echo -e "${RED}Failed${NC}"
+reset_admin_credentials() {
+    clear
+    echo -e "${BOLD}${RED}WARNING: Admin credential reset${ENDCOLOR}"
+    echo -e "${YELLOW}This will permanently delete the admin settings.${ENDCOLOR}"
+    echo -e "${YELLOW}Panel users and their accounts will not be deleted.${ENDCOLOR}"
+    echo
+    echo -e "Type ${BOLD}RESET${ENDCOLOR} to confirm, or press Enter to cancel."
+    read -r confirmation
+
+    if [ "$confirmation" != "RESET" ]; then
+        clear
+        echo -e "${YELLOW}Admin credential reset cancelled. Nothing was changed.${ENDCOLOR}"
+        return
+    fi
+
+    if ! mysql -s -N -e "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='${DBNAME}';" | grep -qx "${DBNAME}"; then
+        echo -e "${RED}${DBNAME} database was not found. Install the panel first.${ENDCOLOR}"
+        return 1
+    fi
+
+    echo -e "${YELLOW}Deleting admin settings...${ENDCOLOR}"
+    if ! mysql -e "USE ${DBNAME}; DROP TABLE IF EXISTS setting;"; then
+        echo -e "${RED}Could not delete the settings. The panel installer was not started.${ENDCOLOR}"
+        return 1
+    fi
+
+    echo -e "${GREEN}Settings deleted. Starting panel installation...${ENDCOLOR}"
+    echo -e "${CYAN}You will now be asked for a new admin username and password.${ENDCOLOR}"
+    bash <(curl -Ls "${INSTALLER}")
+    return $?
 }
 
-reset_traffic() {
-    read -rp "Username: " u
-    php -r '
-        require "/var/www/html/p/db.php";
-        db_exec("UPDATE users SET upload = 0, download = 0 WHERE username = ?", "s", [$argv[1]]);
-        echo "Traffic reset\n";
-    ' "$u"
+uninstall_openvpn() {
+    systemctl stop ovpmd
+    apt remove ovpm -y
+    rm -fr /var/db/ovpm
+    rm -fr /var/www/html/p/open
+    clear
+    echo "OpenVpn uninstall successfully!"
 }
 
-toggle_user() {
-    read -rp "Username: " u
-    en=$(php -r '
-        require "/var/www/html/p/db.php";
-        $r = db_fetch_value("SELECT enable FROM users WHERE username = ?", "s", [$argv[1]]);
-        echo $r ?: "notfound";
-    ' "$u")
-    if [ "$en" = "true" ]; then
-        php -r '
-            require "/var/www/html/p/db.php";
-            require "/var/www/html/p/functions.php";
-            prosn_suspend_user($argv[1]);
-        ' "$u"
-        echo -e "${YELLOW}User suspended${NC}"
-    elif [ "$en" = "false" ]; then
-        php -r '
-            require "/var/www/html/p/db.php";
-            require "/var/www/html/p/functions.php";
-            prosn_unsuspend_user($argv[1]);
-        ' "$u"
-        echo -e "${GREEN}User unsuspended${NC}"
+uninstall_tuic() {
+    systemctl stop tuic
+    rm -fr /var/www/config.json
+    rm -fr /etc/systemd/system/tuic.service
+    rm -fr /root/tuic
+    clear
+    echo "TUIC uninstall successfully!"
+}
+
+uninstall_shadowsocks() {
+    printf "Are you sure uninstall Shadowsocks? (y/n) "
+    printf "\n"
+    read -p "(Default: n):" answer
+    [ -z ${answer} ] && answer="n"
+    if [ "${answer}" == "y" ] || [ "${answer}" == "Y" ]; then
+        ps -ef | grep -v grep | grep -i "ssserver" > /dev/null 2>&1
+        if [ $? -eq 0 ]; then
+            /etc/init.d/shadowsocks stop
+        fi
+        # delete config file
+        rm -f /var/www/shadowsocks.json
+        rm -f /var/run/shadowsocks.pid
+        rm -f /etc/init.d/shadowsocks
+        rm -f /var/log/shadowsocks.log
+        if [ -f /usr/local/shadowsocks_install.log ]; then
+            cat /usr/local/shadowsocks_install.log | xargs rm -rf
+        fi
+        clear
+        echo "Shadowsocks uninstall success!"
     else
-        echo -e "${RED}User not found${NC}"
+        clear
+        echo
+        echo "uninstall cancelled, nothing to do..."
+        echo
     fi
 }
 
 install_ssl() {
     read -rp "Domain (e.g. panel.example.com): " domain
     if ! echo "$domain" | grep -qE '^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$'; then
-        echo -e "${RED}Invalid domain${NC}"
+        echo -e "${RED}Invalid domain${ENDCOLOR}"
         return
     fi
     if ! command -v certbot >/dev/null 2>&1; then
-        echo -e "${YELLOW}Installing certbot...${NC}"
+        echo -e "${YELLOW}Installing certbot...${ENDCOLOR}"
         apt-get update -y -qq >/dev/null 2>&1
         apt-get install -y -qq certbot python3-certbot-apache >/dev/null 2>&1
     fi
-    command -v certbot >/dev/null 2>&1 || { echo -e "${RED}certbot installation failed${NC}"; return; }
+    command -v certbot >/dev/null 2>&1 || { echo -e "${RED}certbot installation failed${ENDCOLOR}"; return; }
     echo "1) Apache mode   (recommended - panel uses Apache)"
     echo "2) Standalone    (stops Apache temporarily, uses port 80)"
     read -rp "Mode [1/2]: " m
@@ -158,23 +165,37 @@ install_ssl() {
     esac
     if [ -d "/etc/letsencrypt/live/${domain}" ]; then
         echo ""
-        echo -e "${GREEN}SSL certificate installed for ${domain}${NC}"
-        echo -e "${GREEN}Cert :${NC} /etc/letsencrypt/live/${domain}/fullchain.pem"
-        echo -e "${GREEN}Key  :${NC} /etc/letsencrypt/live/${domain}/privkey.pem"
+        echo -e "${GREEN}SSL certificate installed for ${domain}${ENDCOLOR}"
+        echo -e "${GREEN}Cert :${ENDCOLOR} /etc/letsencrypt/live/${domain}/fullchain.pem"
+        echo -e "${GREEN}Key  :${ENDCOLOR} /etc/letsencrypt/live/${domain}/privkey.pem"
         echo -e "Panel is now also available at: https://${domain}/p"
     else
-        echo -e "${RED}Certificate not created - check DNS A record for ${domain} and open port 80${NC}"
+        echo -e "${RED}Certificate not created - check DNS A record for ${domain} and open port 80${ENDCOLOR}"
     fi
 }
 
-panel_info() {
-    echo ""
-    echo -e "${GREEN}Panel Link :${NC} http://${SERVER_IP}/p"
-    echo -e "${GREEN}API Endpoint:${NC} http://${SERVER_IP}/apiV1/api.php"
-    echo -e "${GREEN}Admin User :${NC} ${PANEL_USER}"
-    echo -e "${GREEN}SSH Port   :${NC} ${SSHPORT:-22}"
-    echo ""
+dl_shc() {   # download + run a compiled helper from the panel repo
+    local f="$1"; shift
+    curl -fLs "${OSS}/${f}" -o "/tmp/${f}" || { echo -e "${RED}Download failed${ENDCOLOR}"; return 1; }
+    chmod +x "/tmp/${f}"
+    "/tmp/${f}" "$@"
+    rm -f "/tmp/${f}"
 }
+
+autoupdate_enable() {
+    cat > /root/prosnupdate.sh << 'EOF'
+#!/bin/bash
+bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/install.sh)
+EOF
+    chmod +x /root/prosnupdate.sh
+    (crontab -l 2>/dev/null | grep -v 'prosnupdate.sh' ; echo '4 4 * * * /bin/bash -c "sudo bash /root/prosnupdate.sh"') | crontab -
+    echo -e "${GREEN}AutoUpdate enabled (daily 04:04)${ENDCOLOR}"
+}
+
+if ! [ $(id -u) = 0 ]; then
+   echo -e "${RED}Please run the command with root privileges!${ENDCOLOR}"
+   exit 1
+fi
 
 # direct subcommand: prosn ssl
 if [ "${1:-}" = "ssl" ]; then
@@ -182,35 +203,91 @@ if [ "${1:-}" = "ssl" ]; then
     exit 0
 fi
 
-while true; do
-    clear
-    echo -e "${GREEN}###############################################${NC}"
-    echo -e "${GREEN}#        ProSn Panel - Menu                   #${NC}"
-    echo -e "${GREEN}#        پنل مدیریت ProSn                     #${NC}"
-    echo -e "${GREEN}###############################################${NC}"
-    echo " 1) List users          نمایش کاربران"
-    echo " 2) Add user            افزودن کاربر"
-    echo " 3) Delete user         حذف کاربر"
-    echo " 4) Online users        کاربران آنلاین"
-    echo " 5) Renew user          تمدید اشتراک"
-    echo " 6) Reset traffic       بازنشانی ترافیک"
-    echo " 7) Suspend/Unsuspend   تعلیق / رفع تعلیق"
-    echo " 8) Panel info          اطلاعات پنل"
-    echo " 9) Install SSL         نصب گواهی SSL"
-    echo " 0) Exit                خروج"
-    echo ""
-    read -rp "Choose / گزینه: " opt
-    case $opt in
-        1) show_users; read -rp "Enter to continue..." _ ;;
-        2) add_user;     read -rp "Enter to continue..." _ ;;
-        3) del_user;     read -rp "Enter to continue..." _ ;;
-        4) online_list;  read -rp "Enter to continue..." _ ;;
-        5) renew_user;   read -rp "Enter to continue..." _ ;;
-        6) reset_traffic; read -rp "Enter to continue..." _ ;;
-        7) toggle_user;  read -rp "Enter to continue..." _ ;;
-        8) panel_info;   read -rp "Enter to continue..." _ ;;
-        9) install_ssl;  read -rp "Enter to continue..." _ ;;
-        0) exit 0 ;;
-        *) ;;
-    esac
-done
+# ====================== Pretty Header ======================
+clear
+echo -e "${BOLD}${CYAN}╔═══════════════════════════════════════════════════════╗${ENDCOLOR}"
+echo -e "${BOLD}${CYAN}║               ${MAGENTA}ProSn SSH Panel${CYAN}                         ║${ENDCOLOR}"
+echo -e "${BOLD}${CYAN}╚═══════════════════════════════════════════════════════╝${ENDCOLOR}"
+echo -e "\n${YELLOW}┌─ Server Information ────────────────────────────────┐${ENDCOLOR}"
+echo -e "  ${GREEN}OS          :${ENDCOLOR} $linuxversion ($cpuarch)"
+echo -e "  ${GREEN}IPv4        :${ENDCOLOR} $ipv4"
+echo -e "  ${GREEN}IPv6        :${ENDCOLOR} $ipv6"
+echo -e "  ${GREEN}Panel Link  :${ENDCOLOR} http://$ipv4:$panelport/p"
+echo -e "  ${GREEN}Admin User      :${ENDCOLOR} $adminuser"
+echo -e "  ${GREEN}Admin Pass      :${ENDCOLOR} $adminpass"
+echo -e "  ${GREEN}Panel Version   :${ENDCOLOR} $panelversion"
+echo -e "${YELLOW}└─────────────────────────────────────────────────────┘${ENDCOLOR}"
+
+# ====================== Menu ======================
+echo -e "  ${GREEN}1${ENDCOLOR}) Install & Update Panel     ${RED}2) Remove ProSn ${ENDCOLOR}"
+echo -e "  ${GREEN}3${ENDCOLOR}) Install SSL For Domain     ${GREEN}4${ENDCOLOR}) Change SSH Port"
+echo -e "  ${GREEN}5${ENDCOLOR}) Block Iran IP              ${GREEN}6${ENDCOLOR}) Change Panel Port"
+echo -e "  ${GREEN}7${ENDCOLOR}) Backup Users               ${GREEN}8${ENDCOLOR}) Check Status"
+echo -e "  ${RED}9${ENDCOLOR}) Reset Admin User & Password"
+echo -e "\n${YELLOW}─── Install Options ─────────────────────────────${ENDCOLOR}"
+echo -e "  ${GREEN}10${ENDCOLOR}) Install Cisco Anyconnect   ${GREEN}11${ENDCOLOR}) Install DropBear"
+echo -e "  ${GREEN}12${ENDCOLOR}) Install TUIC               ${GREEN}13${ENDCOLOR}) Install OpenVPN"
+echo -e "  ${GREEN}14${ENDCOLOR}) Install Fake Website       ${GREEN}15${ENDCOLOR}) Install BBR"
+echo -e "  ${GREEN}16${ENDCOLOR}) Install Shadowsocks        ${GREEN}17${ENDCOLOR}) Install WireGuard"
+echo -e "  ${GREEN}18${ENDCOLOR}) Install Singbox            ${GREEN}19${ENDCOLOR}) Install SSH-TLS"
+echo -e "\n${RED}─── Remove Options ────────────────────────────────${ENDCOLOR}"
+echo -e "  ${RED}20${ENDCOLOR}) Remove Cisco Anyconnect    ${RED}21${ENDCOLOR}) Remove SSH-TLS"
+echo -e "  ${RED}22${ENDCOLOR}) Remove Apache & PHP        ${RED}23${ENDCOLOR}) Remove Nethogs"
+echo -e "  ${RED}24${ENDCOLOR}) Remove SSL                 ${RED}25${ENDCOLOR}) Remove OpenVPN"
+echo -e "  ${RED}26${ENDCOLOR}) Remove Singbox             ${RED}27${ENDCOLOR}) Remove Shadowsocks"
+echo -e "  ${RED}28${ENDCOLOR}) Remove TUIC                ${RED}29${ENDCOLOR}) Remove WireGuard"
+echo -e "\n${CYAN}─── Utilities ─────────────────────────────────────${ENDCOLOR}"
+echo -e "  ${GREEN}30${ENDCOLOR}) Enable AutoUpdate       ${RED}31${ENDCOLOR}) Disable AutoUpdate"
+echo -e "  ${GREEN}32${ENDCOLOR}) Enable IPv6             ${RED}33${ENDCOLOR}) Disable IPv6"
+echo -e "  ${GREEN}34${ENDCOLOR}) CPU Cooler              ${GREEN}35${ENDCOLOR}) Free Domain"
+echo -e "\n${CYAN}─── Xray ─────────────────────────────────────${ENDCOLOR}"
+echo -e "  ${GREEN}40${ENDCOLOR}) Install Xray"
+echo -e "\n  ${RED}0${ENDCOLOR}) Exit"
+echo -ne "\n${BOLD}${GREEN}Select Operation : ${ENDCOLOR}"
+read -r n
+
+# ====================== Case Menu ======================
+case $n in
+  1) bash <(curl -Ls "${INSTALLER}") ;;
+  2) uninstall_prosn ;;
+  3) install_ssl ;;
+  4) echo -ne "${YELLOW}Enter new SSH port: ${ENDCOLOR}"; read new_port
+     sudo sed -i "s/^Port .*/Port $new_port/" /etc/ssh/sshd_config
+     systemctl restart sshd
+     echo -e "${GREEN}SSH Port changed to $new_port successfully!${ENDCOLOR}" ;;
+  5) bash <(curl -Ls "${OSS}/b.sh") ;;
+  6) bash <(curl -Ls "${OSS}/screenshot/chp.sh") ;;
+  7) mysqldump -u "$DBUSER" -p"$DBPASS" "$DBNAME" > "/root/ProSn_Backup_$(date +%F).sql" 2>/dev/null && clear && echo -e "${GREEN}Backup created successfully!${ENDCOLOR}" && echo -e "/root/ProSn_Backup_$(date +%F).sql" ;;
+  8) prosncheck ;;
+  9) reset_admin_credentials ;;
+  10) bash <(curl -Ls https://raw.githubusercontent.com/HamedAp/Ocserv-Ubuntu/main/c.sh) ;;
+  11) bash <(curl -Ls "${OSS}/drop.sh") ;;
+  12) bash <(curl -Ls "${OSS}/t.sh") ;;
+  13) bash <(curl -Ls "${OSS}/open.sh") ;;
+  14) bash <(curl -Ls "${OSS}/fakewebsite.sh") ;;
+  15) bash <(curl -Ls "${OSS}/bbr.sh") ;;
+  16) dl_shc shadow.sh.x ;;
+  17) dl_shc wg.sh.x ;;
+  18) dl_shc signbox.sh.x ;;
+  19) bash <(curl -Ls "${OSS}/tls.sh") ;;
+  20) bash <(curl -Ls https://raw.githubusercontent.com/HamedAp/Ocserv-Ubuntu/main/rc.sh) ;;
+  21) bash <(curl -Ls "${OSS}/ssh-tls-remove.sh") ;;
+  22) apt purge apache2 php* -y && apt autoremove -y ;;
+  23) crontab -l | grep -v 'posttraffic.php' | crontab - && killall -9 nethogs && echo -e "Nethogs Removed From Panel" ;;
+  24) bash <(curl -Ls "${OSS}/removessl.sh") ;;
+  25) uninstall_openvpn ;;
+  26) bash <(curl -Ls "${OSS}/removesignbox.sh") ;;
+  27) uninstall_shadowsocks ;;
+  28) uninstall_tuic ;;
+  29) dl_shc wg.sh.x remove ;;
+  30) autoupdate_enable ;;
+  31) crontab -l | grep -v 'prosnupdate.sh' | crontab - ;;
+  32) bash <(curl -Ls "${OSS}/enableipv6.sh") ;;
+  33) bash <(curl -Ls "${OSS}/disableipv6.sh") ;;
+  34) bash <(curl -Ls "${OSS}/cpu.sh") ;;
+  35) bash <(curl -Ls "${OSS}/free-domain.sh") ;;
+  40) bash <(curl -Ls "${OSS}/xray-install.sh") ;;
+  99) dl_shc updatesignbox.sh.x ;;
+  0) clear; exit ;;
+  *) echo -e "${RED}Invalid option!${ENDCOLOR}"; read -p "Press Enter to continue..."; exec prosn ;;
+esac
