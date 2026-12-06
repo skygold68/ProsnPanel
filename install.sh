@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 #  ProSn Panel Installer  |  نصب‌کننده پنل مدیریت ProSn
-#  One-command installer
+#  Compatible install flow with the family panels
 #  Usage:  bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/install.sh --ipv4)
 #  Tested on: Ubuntu 20.04 / 22.04 / 24.04
 # ============================================================
@@ -29,7 +29,7 @@ if ! command -v apt-get >/dev/null; then
     exit 1
 fi
 
-# ---------- read existing admin creds (upgrade-safe) ----------
+# ---------- read existing admin creds (upgrade-safe, like original) ----------
 olduser=$(mysql -N -e "use ${DBNAME}; select adminuser from setting where id='1';" 2>/dev/null)
 oldpass=$(mysql -N -e "use ${DBNAME}; select adminpassword from setting where id='1';" 2>/dev/null)
 
@@ -115,11 +115,13 @@ mkdir -p /var/www/html/p/backup /var/www/html/p/log /var/www/html/apiV1
 cp -r "${SRC}/panel/." /var/www/html/p/
 cp -r "${SRC}/user/."  /var/www/html/user/
 cp "${SRC}/api/api.php" /var/www/html/apiV1/api.php
-mkdir -p /var/www/html/bot
-cp "${SRC}/bot/webhook.php" /var/www/html/bot/webhook.php
-chown -R www-data:www-data /var/www/html/bot
 cp "${SRC}/bin/prosn"   /usr/local/bin/prosn
-chmod a+rx /usr/local/bin/prosn /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
+cp "${SRC}/bin/prosncheck" /usr/local/bin/prosncheck
+chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
+
+# panel version file (read by prosn / prosncheck)
+cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "1.2" > /var/www/html/p/versionp.txt
+chown www-data:www-data /var/www/html/p/versionp.txt
 
 cat > /usr/local/bin/listen << 'EOF'
 sudo lsof -i -P -n | grep -E '(LISTEN|UDP.*:)'
@@ -167,7 +169,6 @@ www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/kill
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/killall
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/pgrep
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/who
-www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/last
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/cat
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/sed
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/lsof
@@ -241,6 +242,6 @@ printf "UserName      : \e[31m%s\e[0m\n" "${adminusername}"
 printf "Password      : \e[31m%s\e[0m\n" "${adminpassword}"
 printf "SSH Port      : \e[31m%s\e[0m\n" "$sshport"
 echo ""
-echo -e "Now you can use the ${green}prosn${plain} and ${green}listen${plain} commands in terminal."
+echo -e "Now you can use the ${green}prosn${plain}, ${green}prosncheck${plain} and ${green}listen${plain} commands in terminal."
 echo -e "API: create a token in Settings > توکن API, then POST methods to /apiV1/api.php"
 echo ""
