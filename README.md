@@ -1,8 +1,8 @@
 # ProSn Panel | پنل مدیریت ProSn
 
-A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic monitoring per user, cron automation and a **fully compatible clone of the ShahanPanel API** (`POST /apiV1/api.php`).
+A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic monitoring per user, cron automation and a **token-based REST API** (`POST /apiV1/api.php`).
 
-پنل کامل مدیریت کاربران SSH برای اوبونتو با رابط فارسی، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با ShahanPanel**.
+پنل کامل مدیریت کاربران SSH برای اوبونتو با رابط فارسی، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **REST API توکن‌محور**.
 
 - Panel: `http://SERVER_IP/p`
 - API: `POST http://SERVER_IP/apiV1/api.php`
@@ -16,14 +16,21 @@ A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic 
 **Admin dashboard | داشبورد مدیر**
 - آمار کاربران: کل / آنلاین / فعال / غیرفعال
 - وضعیت سرور: RAM, CPU, HDD, ترافیک سرور و کل مصرف کاربران
+- **نمودار ترافیک روزانه** کاربران (۱۴ روز اخیر، از جدول `trafficlog`)
+- **پر مصرف‌ترین کاربران** (۵ کاربر برتر)
 - لیست کامل کاربران با ترافیک مصرفی (نوار پیشرفت)، تاریخ شروع/پایان، تعداد اتصال آنلاین از سقف multiuser
-- افزودن کاربر تکی و **ساخت گروهی** (تعداد + پیشوند + حالت رمز عبور)
+- افزودن کاربر تکی و **ساخت گروهی** (تعداد + پیشوند + شماره شروع + نوع و طول رمز تصادفی)
 - تمدید اشتراک (۱/۲/۳/۶/۱۲ ماه)، تعلیق/رفع تعلیق، بازنشانی ترافیک، حذف، **QR اتصال**
+- **لاگ ورود/خروج هر کاربر** (از `last`)
+- **لیست کاربران آنلاین** با IP و PID
+- خروجی **اکسل (CSV)** لیست کاربران
 - جستجو و فیلتر وضعیت کاربران
+- **صفر کردن ترافیک همه کاربران** با یک کلیک
+- **حالت شب/روز** (Dark / Light Mode)
 
 **Settings | تنظیمات**
 - تغییر نام کاربری/رمز مدیر
-- تغییر پورت SSH (با ری‌استارت سرویس) و پورت UDP
+- تغییر پورت SSH (با ری‌استارت سرویس)، پورت UDP و **پورت DropBear** (در صورت نصب)
 - مدیریت **توکن API** (ساخت با IP مجاز + توضیحات، تمدید، حذف)
 - پشتیبان‌گیری: لیست بکاپ‌ها، ساخت، دانلود، بازگردانی، حذف
 - حذف همه کاربران / وارد کردن کاربران سیستم به پنل
@@ -54,7 +61,7 @@ Installed stack: Apache2 + PHP 8.1 (or distro PHP) + MariaDB + nethogs + vnstat 
 
 ---
 
-## 🔌 API — compatible with ShahanPanel
+## 🔌 API
 
 **Endpoint:** `POST /apiV1/api.php` — token in body (form-urlencoded or JSON) or query string (`?token=...`).
 
@@ -129,16 +136,16 @@ Error responses: `400 Missing/Invalid params`, `401 Token Required`, `403 Invali
 
 ```bash
 prosn          # interactive menu: list/add/delete users, online, renew, reset traffic, info
-listen         # listening ports (like original panel)
+listen         # listening ports
 ```
 
 ---
 
 ## 📋 Database | دیتابیس
 
-MySQL/MariaDB database `prosn` — tables: `users`, `setting`, `tokens`. The panel admin credentials are also the MySQL user for the DB (same pattern as the original panel).
+MySQL/MariaDB database `prosn` — tables: `users`, `setting`, `tokens`, `trafficlog`. The panel admin credentials are also the MySQL user for the DB.
 
-`users.traffic` limit and `upload`/`download` usage are stored in **MB**.
+`users.traffic` limit and `upload`/`download` usage are stored in **MB**. `trafficlog` accumulates daily MB for the dashboard chart.
 
 ---
 
