@@ -18,10 +18,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'changepass': {
                 $user = trim((string)($_POST['adminuser'] ?? ''));
                 $pass = (string)($_POST['newpass'] ?? '');
+                $sub  = trim((string)($_POST['subdomain'] ?? ''));
                 if ($user === '' || $pass === '') {
                     $err = 'نام کاربری و رمز جدید الزامی است';
                 } else {
-                    db_exec("UPDATE setting SET adminuser = ?, adminpassword = ? WHERE id = 1", 'ss', [$user, $pass]);
+                    db_exec("UPDATE setting SET adminuser = ?, adminpassword = ?, subdomain = ? WHERE id = 1", 'sss', [$user, $pass, $sub]);
                     $s = get_setting();
                     $msg = 'اطلاعات مدیر با موفقیت تغییر کرد';
                     $activeTab = 'security';
@@ -33,8 +34,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $ssh  = (int)($_POST['sshport'] ?? 22);
                 $udp  = (int)($_POST['udpport'] ?? 7300);
                 $dropbear = (int)($_POST['dropbearport'] ?? 0);
-                if ($ssh > 0 && $ssh < 65536 && $udp > 0 && $udp < 65536 && $dropbear >= 0 && $dropbear < 65536) {
-                    db_exec("UPDATE setting SET sshport = ?, udpport = ?, dropbearport = ? WHERE id = 1", 'iii', [$ssh, $udp, $dropbear]);
+                $tuic = (int)($_POST['tuicport'] ?? 0);
+                if ($ssh > 0 && $ssh < 65536 && $udp > 0 && $udp < 65536 && $dropbear >= 0 && $dropbear < 65536 && $tuic >= 0 && $tuic < 65536) {
+                    db_exec("UPDATE setting SET sshport = ?, udpport = ?, dropbearport = ?, tuicport = ? WHERE id = 1", 'iiii', [$ssh, $udp, $dropbear, $tuic]);
                     /* update sshd_config via sudo sed (www-data can't write the file directly) */
                     sx('/usr/bin/sed -i "s/^Port [0-9]\\+/Port ' . $ssh . '/" /etc/ssh/sshd_config');
                     $portCount = (int)trim((string)shell_exec('grep -c "^Port" /etc/ssh/sshd_config 2>/dev/null'));
@@ -86,6 +88,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 db_exec("DELETE FROM tokens WHERE id = ?", 'i', [$id]);
                 $msg = 'توکن حذف شد';
                 $activeTab = 'tokens';
+                break;
+            }
+
+            case 'uploadrestore': {
+                if (!empty($_FILES['sqlfile']['tmp_name']) && is_uploaded_file($_FILES['sqlfile']['tmp_name'])) {
+                    $name = basename((string)$_FILES['sqlfile']['name']);
+                    if (!preg_match('/\.sql$/i', $name)) {
+                        $err = 'فقط فایل .sql مجاز است';
+                    } else {
+                        $dest = $PROSN_BACKUP_DIR . '/uploaded-' . date('Y-m-d-H-i-s') . '.sql';
+                        if (move_uploaded_file($_FILES['sqlfile']['tmp_name'], $dest)) {
+                            $cmd = 'mysql -u ' . escapeshellarg($DB_USER) . ' -p' . escapeshellarg($DB_PASS)
+                                 . ' ' . escapeshellarg($DB_NAME) . ' < ' . escapeshellarg($dest) . ' 2>/dev/null';
+                            shell_exec($cmd);
+                            $msg = 'پشتیبان آپلود و بازگردانی شد';
+                        } else {
+                            $err = 'ذخیره فایل آپلودی ناموفق بود';
+                        }
+                    }
+                } else {
+                    $err = 'فایلی انتخاب نشده است';
+                }
+                $activeTab = 'backup';
                 break;
             }
 
@@ -222,6 +247,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $activeTab = 'autobackup';
                 break;
             }
+
+            case 'antihacker': {
+                $ahMax  = max(1, (int)($_POST['ahmax'] ?? 5));
+                $ahLock = max(1, (int)($_POST['ahlock'] ?? 10));
+                db_exec("UPDATE setting SET antihackermax = ?, antihackerlock = ? WHERE id = 1", 'ii', [$ahMax, $ahLock]);
+                $msg = 'تنظیمات ضدهاکر ذخیره شد';
+                $activeTab = 'antihacker';
+                break;
+            }
+
+            case 'tgwebhook': {
+                $mode = (string)($_POST['mode'] ?? '');
+                $okW  = $mode === 'set' ? tg_set_webhook() : tg_delete_webhook();
+                if ($okW) {
+                    $msg = $mode === 'set' ? 'وب‌هوک ربات تنظیم شد' : 'وب‌هوک ربات حذف شد';
+                } else {
+                    $err = 'عملیات وب‌هوک ناموفق بود — توکن ربات را بررسی کنید';
+                }
+                $activeTab = 'telegram';
+                break;
+            }
         }
     }
 }
@@ -274,6 +320,7 @@ $csrf = csrf_token();
           'expired'    => ['bi-hourglass-split', 'کاربران منقضی'],
           'banner'     => ['bi-chat-square-text', 'پیام اتصال'],
           'autobackup' => ['bi-clock-history', 'پشتیبان خودکار'],
+          'antihacker' => ['bi-shield-check', 'ضدهاکر'],
         ];
         foreach ($tabs as $id => $t): ?>
           <li class="nav-item">
@@ -298,6 +345,12 @@ $csrf = csrf_token();
             <input name="newpass" type="text" class="form-control" value="<?= htmlspecialchars((string)$s['adminpassword']) ?>" required></div>
           <div class="col-12"><button class="btn btn-primary"><i class="bi bi-check-lg"></i> ذخیره</button></div>
         </form>
+        <form method="post" class="row g-3 mt-1" style="max-width:560px">
+          <input type="hidden" name="csrf" value="<?= $csrf ?>"><input type="hidden" name="act" value="changepass">
+          <div class="col-12"><label class="form-label small">زیر دامنه سرور (اختیاری، مثلا panel.example.com)</label>
+            <input name="subdomain" class="form-control" value="<?= htmlspecialchars((string)($s['subdomain'] ?? '')) ?>" placeholder="panel.example.com"></div>
+          <div class="col-12"><button class="btn btn-outline-primary"><i class="bi bi-globe2"></i> ذخیره زیر دامنه</button></div>
+        </form>
         <p class="text-muted small mt-3 mb-0">به هیچ وجه از نام کاربری root استفاده نکنید.</p>
       </div>
 
@@ -312,6 +365,8 @@ $csrf = csrf_token();
             <input name="udpport" type="number" class="form-control" min="1" max="65535" value="<?= (int)$s['udpport'] ?>"></div>
           <div class="col-12 col-md-6"><label class="form-label small">پورت DropBear (۰ = نصب نشده/غیرفعال)</label>
             <input name="dropbearport" type="number" class="form-control" min="0" max="65535" value="<?= (int)($s['dropbearport'] ?? 0) ?>"></div>
+          <div class="col-12 col-md-6"><label class="form-label small">پورت TUIC (۰ = غیرفعال)</label>
+            <input name="tuicport" type="number" class="form-control" min="0" max="65535" value="<?= (int)($s['tuicport'] ?? 0) ?>"></div>
           <div class="col-12"><button class="btn btn-primary"><i class="bi bi-arrow-repeat"></i> ذخیره و ری‌استارت SSH</button></div>
         </form>
       </div>
@@ -366,6 +421,12 @@ $csrf = csrf_token();
           <form method="post" class="d-inline"><input type="hidden" name="csrf" value="<?= $csrf ?>">
             <input type="hidden" name="act" value="importserver"><button class="btn btn-outline-dark"><i class="bi bi-person-down"></i> وارد کردن کاربران سرور</button></form>
         </div>
+        <form method="post" enctype="multipart/form-data" class="row g-2 align-items-end border rounded p-3 mb-4" style="max-width:640px">
+          <input type="hidden" name="csrf" value="<?= $csrf ?>"><input type="hidden" name="act" value="uploadrestore">
+          <div class="col-12 col-md-8"><label class="form-label small">بازیابی از فایل پشتیبان آپلودی (.sql)</label>
+            <input type="file" name="sqlfile" accept=".sql" class="form-control" required></div>
+          <div class="col-12 col-md-4"><button class="btn btn-primary w-100"><i class="bi bi-upload"></i> آپلود و بازگردانی</button></div>
+        </form>
         <div class="table-responsive">
           <table class="table table-sm table-hover align-middle">
             <thead class="table-light"><tr><th>فایل</th><th>حجم</th><th>تاریخ</th><th>عملیات</th></tr></thead>
@@ -420,6 +481,14 @@ $csrf = csrf_token();
             <textarea name="msgall" class="form-control" rows="2" placeholder="متن پیام..."></textarea></div>
           <div class="col-12"><button class="btn btn-outline-dark"><i class="bi bi-send-fill"></i> ارسال به همه</button></div>
         </form>
+        <form method="post" class="row g-2 border rounded p-3" style="max-width:640px">
+          <input type="hidden" name="csrf" value="<?= $csrf ?>">
+          <input type="hidden" name="act" value="tgwebhook">
+          <input type="hidden" name="mode" value="">
+          <div class="col-12"><label class="form-label small">وب‌هوک ربات (تعاملی): تنظیم یا حذف — برای دستورهای /status و /link کاربران</label></div>
+          <div class="col-12 col-md-6"><button type="submit" class="btn btn-outline-success w-100" onclick="this.form.mode.value='set'"><i class="bi bi-link-45deg"></i> تنظیم وب‌هوک</button></div>
+          <div class="col-12 col-md-6"><button type="submit" class="btn btn-outline-danger w-100" onclick="this.form.mode.value='delete'"><i class="bi bi-link-slash"></i> حذف وب‌هوک</button></div>
+        </form>
       </div>
 
       <!-- gift -->
@@ -469,6 +538,20 @@ $csrf = csrf_token();
             </select></div>
           <div class="col-12"><button class="btn btn-primary"><i class="bi bi-check-lg"></i> ذخیره</button></div>
         </form>
+      </div>
+
+      <!-- antihacker -->
+      <div class="tab-pane fade <?= $activeTab === 'antihacker' ? 'show active' : '' ?>" id="tab-antihacker">
+        <h6 class="fw-bold mb-3">ضدهاکر — قفل خودکار ورود مدیر</h6>
+        <form method="post" class="row g-3" style="max-width:520px">
+          <input type="hidden" name="csrf" value="<?= $csrf ?>"><input type="hidden" name="act" value="antihacker">
+          <div class="col-12 col-md-6"><label class="form-label small">حداکثر تلاش ناموفق</label>
+            <input name="ahmax" type="number" min="1" max="50" class="form-control" value="<?= (int)($s['antihackermax'] ?? 5) ?>"></div>
+          <div class="col-12 col-md-6"><label class="form-label small">مدت قفل (دقیقه)</label>
+            <input name="ahlock" type="number" min="1" max="1440" class="form-control" value="<?= (int)($s['antihackerlock'] ?? 10) ?>"></div>
+          <div class="col-12"><button class="btn btn-primary"><i class="bi bi-check-lg"></i> ذخیره</button></div>
+        </form>
+        <p class="text-muted small mt-3 mb-0">پس از رسیدن به حد تلاش ناموفق، ورود تا پایان مدت قفل مسدود می‌شود.</p>
       </div>
 
     </div>
