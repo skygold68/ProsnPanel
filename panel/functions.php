@@ -39,7 +39,7 @@ function set_system_password(string $username, string $password): bool
 
 function delete_system_user(string $username): void
 {
-    $u = escapeshellarg($username);
+    $u  = escapeshellarg($username);
     sx('/usr/sbin/userdel -r ' . $u);
 }
 
@@ -65,14 +65,64 @@ function get_system_uid(string $username): int
 }
 
 /* ------------------------------------------------------------
- * Online users  (based on `who`)
+ * Online users
+ * source 1: established sshd connections via lsof
+ *   (works for SSH-tunnel users without PTY — `who` never shows them)
+ * source 2: `who` (PTY / console sessions), merged and deduped
  * return: [ ['username' => .., 'ip' => .., 'pid' => ..], ... ]
  * ---------------------------------------------------------- */
+
+/* SSH port: DB setting first, then config.php global, fallback 22 */
+function prosn_ssh_port(): string
+{
+    $port = '';
+    if (function_exists('db_fetch_value')) {
+        $port = (string)(db_fetch_value("SELECT sshport FROM setting WHERE id = 1") ?: '');
+    }
+    if ($port === '' && isset($GLOBALS['SSH_PORT'])) {
+        $port = (string)$GLOBALS['SSH_PORT'];
+    }
+    return ($port === '' || !ctype_digit($port)) ? '22' : $port;
+}
+
+/* client IP from lsof NAME field "local:port->remote:port" (IPv4 + [IPv6]) */
+function prosn_lsof_remote_ip(string $name): string
+{
+    $p = strpos($name, '->');
+    if ($p === false) return '';
+    $remote = substr($name, $p + 2);
+    if ($remote === '') return '';
+    if ($remote[0] === '[') {                    // [2001:db8::7]:5555
+        $e = strpos($remote, ']');
+        return $e === false ? '' : substr($remote, 1, $e - 1);
+    }
+    return preg_replace('/:[0-9]+$/', '', $remote);
+}
+
 function online_users(): array
 {
-    $out   = sx('/usr/bin/who') ?? '';
     $users = [];
+    $seen  = [];
+
+    /* ---- source 1: established connections on the SSH port ---- */
+    $out = sx('/usr/bin/lsof -nP -iTCP:' . prosn_ssh_port() . ' -sTCP:ESTABLISHED') ?? '';
     foreach (preg_split('/\r?\n/', trim($out)) as $line) {
+        if (strpos($line, 'ESTABLISHED') === false) continue;
+        $f = preg_split('/\s+/', trim($line));
+        if (count($f) < 9) continue;
+        if (strncasecmp($f[0], 'sshd', 4) !== 0) continue;
+        $owner = $f[2];                          /* authenticated session runs as the user */
+        if ($owner === '' || strcasecmp($owner, 'root') === 0) continue;
+        $ip  = prosn_lsof_remote_ip($f[8]);
+        $key = $owner . '|' . $ip;
+        if (isset($seen[$key])) continue;
+        $seen[$key] = true;
+        $users[] = ['username' => $owner, 'ip' => $ip, 'pid' => (string)$f[1]];
+    }
+
+    /* ---- source 2: who (PTY / console sessions) ---- */
+    $wout = sx('/usr/bin/who') ?? '';
+    foreach (preg_split('/\r?\n/', trim($wout)) as $line) {
         if ($line === '') continue;
         if (!preg_match('/^(\S+)\s+/', $line, $m)) continue;
         $username = $m[1];
@@ -81,6 +131,9 @@ function online_users(): array
         if (preg_match('/\(([\d\.]+|[\dA-Fa-f:]+)\)/', $line, $m2)) {
             $ip = $m2[1];
         }
+        $key = $username . '|' . $ip;
+        if (isset($seen[$key])) continue;
+        $seen[$key] = true;
         $pid = '';
         $pgrep = sx('/usr/bin/pgrep -u ' . escapeshellarg($username) . ' -o') ?? '';
         $pid   = trim(explode("\n", trim($pgrep))[0] ?? '');
@@ -213,8 +266,7 @@ function prosn_create_user(string $username, string $password, array $opts = [])
     $uid = get_system_uid($username);
 
     db_exec(
-        "INSERT INTO users (username,password,email,mobile,multiuser,startdate,finishdate,enable,traffic,days,referral,telegramid,uid)
-         VALUES (?,?,?,?,?,?,?,'true',?,?,?,?,?)",
+        "INSERT INTO users (username,password,email,mobile,multiuser,startdate,finishdate,enable,traffic,days,referral,telegramid,uid)\n         VALUES (?,?,?,?,?,?,?,'true',?,?,?,?,?)",
         'ssssissiissi',
         [
             $username, $password, $email, $mobile, $multiuser,

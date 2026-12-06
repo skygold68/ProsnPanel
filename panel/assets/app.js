@@ -194,8 +194,9 @@
     });
   });
 
-  /* ---------- online users modal ---------- */
-  document.getElementById('modalOnline').addEventListener('show.bs.modal', () => {
+  /* ---------- online users modal (auto-refresh every 5s while open) ---------- */
+  let onlineTimer = null;
+  const loadOnline = () => {
     const body = document.getElementById('onlineBody');
     post({ action: 'online' }).then(r => {
       if (!r.ok) { body.innerHTML = '<tr><td colspan="4" class="text-center text-danger py-3">' + (r.error || 'خطا') + '</td></tr>'; return; }
@@ -204,7 +205,13 @@
         '<tr><td>' + (i + 1) + '</td><td class="fw-bold">' + o.username + '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td></tr>'
       ).join('');
     });
+  };
+  document.getElementById('modalOnline').addEventListener('show.bs.modal', () => {
+    loadOnline();
+    clearInterval(onlineTimer);
+    onlineTimer = setInterval(loadOnline, 5000);
   });
+  document.getElementById('modalOnline').addEventListener('hidden.bs.modal', () => clearInterval(onlineTimer));
 
   /* ---------- export users CSV ---------- */
   document.getElementById('btnExport').addEventListener('click', () => {
