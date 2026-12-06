@@ -103,9 +103,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             require_once __DIR__ . '/import.php';
                             $r = prosn_restore_backup_file($dest);
                             if ($r['ok']) {
-                                $msg = 'پشتیبان آپلود و بازگردانی شد — ' . (int)$r['users'] . ' کاربر و '
-                                     . (int)$r['tokens'] . ' توکن وارد شد'
+                                $msg = 'پشتیبان آپلود و بازگردانی شد — ' . (int)$r['users'] . ' کاربر، '
+                                     . (int)$r['tokens'] . ' توکن وارد شد و '
+                                     . (int)($r['system'] ?? 0) . ' حساب سیستم ساخته شد'
                                      . ($r['mode'] === 'family' ? ' (ساختار نسخه دیگر تشخیص و به ProSn تبدیل شد)' : '');
+                                if (!empty($r['errors'])) $msg .= ' — هشدارها: ' . htmlspecialchars(implode(' | ', (array)$r['errors']));
                             } else {
                                 $err = 'بازگردانی ناموفق بود' . ($r['error'] !== '' ? ': ' . $r['error'] : '');
                             }
@@ -128,9 +130,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     require_once __DIR__ . '/import.php';
                     $r = prosn_restore_backup_file($path);
                     if ($r['ok']) {
-                        $msg = 'پشتیبان با موفقیت بازگردانی شد — ' . (int)$r['users'] . ' کاربر و '
-                             . (int)$r['tokens'] . ' توکن وارد شد'
+                        $msg = 'پشتیبان با موفقیت بازگردانی شد — ' . (int)$r['users'] . ' کاربر، '
+                             . (int)$r['tokens'] . ' توکن وارد شد و '
+                             . (int)($r['system'] ?? 0) . ' حساب سیستم ساخته شد'
                              . ($r['mode'] === 'family' ? ' (ساختار نسخه دیگر تشخیص و به ProSn تبدیل شد)' : '');
+                        if (!empty($r['errors'])) $msg .= ' — هشدارها: ' . htmlspecialchars(implode(' | ', (array)$r['errors']));
                     } else {
                         $err = 'بازگردانی ناموفق بود' . ($r['error'] !== '' ? ': ' . $r['error'] : '');
                     }
