@@ -115,6 +115,9 @@ mkdir -p /var/www/html/p/backup /var/www/html/p/log /var/www/html/apiV1
 cp -r "${SRC}/panel/." /var/www/html/p/
 cp -r "${SRC}/user/."  /var/www/html/user/
 cp "${SRC}/api/api.php" /var/www/html/apiV1/api.php
+mkdir -p /var/www/html/bot
+cp "${SRC}/bot/webhook.php" /var/www/html/bot/webhook.php
+chown -R www-data:www-data /var/www/html/bot
 cp "${SRC}/bin/prosn"   /usr/local/bin/prosn
 chmod a+rx /usr/local/bin/prosn /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
 
