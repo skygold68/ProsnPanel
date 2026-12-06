@@ -2,7 +2,7 @@
 /*
  * ============================================================
  *  ProSn Panel API v1  |  POST /apiV1/api.php
- *  Fully compatible with ShahanPanel API (method + response format)
+ *  Token-based REST API (method + response format)
  *
  *  Auth: token in body (form-urlencoded or JSON) or query string (?token=...)
  *  Traffic values are in MB (20000 = 20 GB)
@@ -37,7 +37,7 @@ foreach ($_GET as $k => $v) {
 }
 
 /* ------------------------------------------------------------
- * Response helpers — two formats exactly like original panel:
+ * Response helpers — two formats (legacy + newer):
  *  legacy: {"data":..., "response_code":200, "response_desc":"..."}
  *  newer : {"status":200, "data":..., "message":"..."}
  * ---------------------------------------------------------- */
@@ -254,7 +254,7 @@ switch ($method) {
                 'startdate'  => (string)($u['startdate'] ?? ''),
                 'finishdate' => (string)($u['finishdate'] ?? ''),
                 'enable'     => (string)$u['enable'],
-                'traffic'    => (string)((int)$u['traffic'] * 1048576),   // bytes like original output
+                'traffic'    => (string)((int)$u['traffic'] * 1048576),   // bytes
                 'days'       => (string)(int)$u['days'],
                 'referral'   => (string)$u['referral'],
                 'telegramid' => (string)$u['telegramid'],

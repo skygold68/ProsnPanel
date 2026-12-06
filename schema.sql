@@ -1,6 +1,6 @@
 -- ============================================================
 --  ProSn Panel | پرو‌اس‌ن - پنل مدیریت کاربران SSH
---  Database Schema  (compatible structure with ShahanPanel)
+--  Database Schema
 -- ============================================================
 
 CREATE DATABASE IF NOT EXISTS `prosn`
@@ -12,7 +12,7 @@ USE `prosn`;
 -- Users table
 -- traffic : traffic limit in MB (0 = unlimited)
 -- upload/download : used traffic in MB
--- enable  : 'true' / 'false'  (like original panel output)
+-- enable  : 'true' / 'false'
 -- startdate NULL + finishdate '2100-01-01' => activate on first connection
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `users` (
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS `setting` (
   `adminpassword`     VARCHAR(128) NOT NULL,
   `sshport`           INT          NOT NULL DEFAULT 22,
   `udpport`           INT          NOT NULL DEFAULT 7300,
+  `dropbearport`      INT          NOT NULL DEFAULT 0,
   `subdomain`         VARCHAR(128) NOT NULL DEFAULT '',
   `botToken`          VARCHAR(128) NOT NULL DEFAULT '',
   `adminId`           VARCHAR(64)  NOT NULL DEFAULT '',
@@ -73,6 +74,16 @@ CREATE TABLE IF NOT EXISTS `tokens` (
   `status`      ENUM('true','false') NOT NULL DEFAULT 'true',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uniq_token` (`token`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------
+-- Daily traffic log (accumulated MB per day, filled by posttraffic.php)
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `trafficlog` (
+  `d`        DATE   NOT NULL,
+  `upload`   BIGINT NOT NULL DEFAULT 0,
+  `download` BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (`d`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ------------------------------------------------------------
