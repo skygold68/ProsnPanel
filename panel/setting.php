@@ -39,7 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $portCount = (int)trim((string)shell_exec('grep -c "^Port" /etc/ssh/sshd_config 2>/dev/null'));
                     if ($portCount === 0) {
                         /* no Port line: append one (single-quoted $a so shell won't expand) */
-                        sx("/usr/bin/sed -i '\\$a Port " . $ssh . "' /etc/ssh/sshd_config");
+                        sx("/usr/bin/sed -i '\$a Port " . $ssh . "' /etc/ssh/sshd_config");
                     }
                     shell_exec('sudo /bin/systemctl restart sshd 2>/dev/null');
                     $msg = 'پورت‌ها تغییر کرد و سرویس SSH ری‌استارت شد';
