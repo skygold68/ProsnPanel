@@ -1,13 +1,13 @@
 # ProSn Panel | پنل مدیریت ProSn
 
-A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic monitoring per user, cron automation and a **token-based REST API** (`POST /apiV1/api.php`).
+A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic monitoring per user, cron automation and a **wire-compatible clone of the family-panel API** (`POST /apiV1/api.php`).
 
-پنل کامل مدیریت کاربران SSH برای اوبونتو با رابط فارسی، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **REST API توکن‌محور**.
+پنل کامل مدیریت کاربران SSH برای اوبونتو با رابط فارسی، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با نسخه‌های خانواده**.
 
 - Panel: `http://SERVER_IP/p`
 - API: `POST http://SERVER_IP/apiV1/api.php`
 - User panel: `http://SERVER_IP/user/`
-- CLI menu: `prosn` (terminal) — `prosn ssl` installs a free Let's Encrypt certificate
+- CLI menu: `prosn` (terminal, 40-item console like the family panels) — `prosn ssl` installs a free Let's Encrypt certificate
 
 ---
 
@@ -16,35 +16,28 @@ A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic 
 **Admin dashboard | داشبورد مدیر**
 - آمار کاربران: کل / آنلاین / فعال / غیرفعال
 - وضعیت سرور: RAM, CPU, HDD, ترافیک سرور و کل مصرف کاربران
-- **نمودار ترافیک روزانه** کاربران (۱۴ روز اخیر، از جدول `trafficlog`)
-- **پر مصرف‌ترین کاربران** (۵ کاربر برتر)
-- لیست کامل کاربران با ترافیک مصرفی (نوار پیشرفت)، معرف، تاریخ شروع/پایان، تعداد اتصال آنلاین از سقف multiuser
-- افزودن کاربر تکی و **ساخت گروهی** (تعداد + پیشوند + شماره شروع + نوع و طول رمز تصادفی)
+- لیست کامل کاربران با ترافیک مصرفی (نوار پیشرفت)، تاریخ شروع/پایان، تعداد اتصال آنلاین از سقف multiuser
+- **لیست کاربران آنلاین** با IP و PID — تشخیص بر اساس اتصال‌های فعال SSH (`lsof`)، کاربران تونل بدون PTY هم نمایش داده می‌شوند و لیست هر ۵ ثانیه به‌روزرسانی می‌شود
+- افزودن کاربر تکی و **ساخت گروهی** (تعداد + پیشوند + حالت رمز عبور)
 - تمدید اشتراک (۱/۲/۳/۶/۱۲ ماه)، تعلیق/رفع تعلیق، بازنشانی ترافیک، حذف، **QR اتصال**
-- **لاگ ورود/خروج هر کاربر** (از `last`)
-- **لیست کاربران آنلاین** با IP و PID (تشخیص بر اساس اتصال‌های فعال SSH — کاربران تونل بدون PTY هم نمایش داده می‌شوند)
-- خروجی **اکسل (CSV)** لیست کاربران
 - جستجو و فیلتر وضعیت کاربران
-- **صفر کردن ترافیک همه کاربران** با یک کلیک
-- **حالت شب/روز** (Dark / Light Mode)
 
 **Settings | تنظیمات**
 - تغییر نام کاربری/رمز مدیر
-- تغییر پورت SSH (با ری‌استارت سرویس)، پورت UDP و **پورت DropBear** و **پورت TUIC** (در صورت نصب)
-- **زیر دامنه سرور** (Subdomain)
+- تغییر پورت SSH (با ری‌استارت سرویس) و پورت UDP
 - مدیریت **توکن API** (ساخت با IP مجاز + توضیحات، تمدید، حذف)
-- پشتیبان‌گیری: لیست بکاپ‌ها، ساخت، دانلود، بازگردانی، **آپلود فایل پشتیبان (.sql) و بازگردانی**، حذف
+- پشتیبان‌گیری: لیست بکاپ‌ها، ساخت، دانلود، بازگردانی، **آپلود فایل .sql**، حذف
+- **بازگردانی بکاپ نسخه‌های دیگر خانواده** — ساختار دیتابیس خودکار تشخیص و به ProSn تبدیل می‌شود (کاربران، ترافیک مصرفی، توکن‌های API و تنظیمات مدیر)
 - حذف همه کاربران / وارد کردن کاربران سیستم به پنل
-- ربات تلگرام (توکن + Admin ID + متن پیام‌های تمدید/ترافیک/انقضا + تست اتصال + پیام گروهی + **وب‌هوک تعاملی با دستورهای /status و /link**)
-- **ضدهاکر:** قفل خودکار ورود مدیر بعد از N تلاش ناموفق (قابل تنظیم)
+- ربات تلگرام (توکن + Admin ID + متن پیام‌های تمدید/ترافیک/انقضا + تست اتصال + پیام گروهی + وب‌هوک تعاملی)
 - هدیه روزانه (روز + ترافیک به همه کاربران)
 - حذف خودکار کاربران منقضی بعد از N روز
 - پیام اتصال (Banner هنگام SSH)
 - پشتیبان‌گیری خودکار (هر ۶/۱۲/۲۴ ساعت)
 
 **Automation | اتوماسیون (cron)**
-- `expire.php` هر دقیقه — فعال‌سازی اشتراک از اولین اتصال، منقضی‌سازی، حذف خودکار، پیام تلگرام
-- `posttraffic.php` هر دقیقه — نمونه‌برداری ترافیک با nethogs (۱۰ ثانیه × ۶) و ذخیره مصرف هر کاربر
+- `expire.php` هر دقیقه — فعال‌سازی اشتراک از اولین اتصال، منقضی‌سازی (`enable='expired'`)، حذف خودکار، پیام تلگرام
+- `posttraffic.php` هر دقیقه — نمونه‌برداری ترافیک با nethogs و ذخیره مصرف هر کاربر (MB)
 - `killusers.sh` هر دقیقه — قفل و قطع کاربران غیرفعال/منقضی/اتمام ترافیک
 - `autobackup.php` هر ساعت — پشتیبان بر اساس تنظیم
 
@@ -63,32 +56,60 @@ Installed stack: Apache2 + PHP 8.1 (or distro PHP) + MariaDB + nethogs + vnstat 
 
 ---
 
-## 🔌 API
+## 🔄 Migrate from the family panels | مهاجرت از بکاپ نسخه‌های دیگر
 
-**Endpoint:** `POST /apiV1/api.php` — token in body (form-urlencoded or JSON) or query string (`?token=...`).
+Settings → پشتیبان‌گیری → «آپلود فایل» — upload the `.sql` backup exported by the other
+panel (manual backup, autobackup or console backup). The importer:
 
-- Create the token first in **Settings → توکن API** (optionally whitelist an IP + description).
-- Traffic values are in **MB** (20000 = 20 GB).
-- First-connection users: `finishdate="2100-01-01"` + `days` — subscription starts and expires `days` after the user's **first login**.
+- detects the foreign schema automatically (all-varchar `users` with
+  `info/userport/usersub/shadowport/guid/signbox` columns, usage in `Traffic`,
+  tokens in `ApiToken`),
+- maps users (username/password/dates/traffic-MB/days/multiuser/telegramid/referral,
+  `enable` including the `expired` state), used traffic (MB), API tokens
+  (`Token/Allowips/Description/enable`) and admin credentials
+  (`setting`: adminuser/adminpassword/sshport/tgtoken/tgid),
+- keeps every auxiliary table of the source dump,
+- never runs the foreign `CREATE DATABASE` / `USE` lines — the import always
+  lands in the ProSn database.
+
+در تنظیمات → پشتیبان‌گیری، فایل بکاپ نسخه دیگر را آپلود کنید؛ ساختار به‌صورت خودکار
+تشخیص داده شده و کاربران + ترافیک + توکن‌های API + اطلاعات ورود مدیر به ProSn منتقل می‌شوند.
+
+---
+
+## 🔌 API — wire-compatible with the family panels
+
+**Endpoint:** `POST /apiV1/api.php` — token is read from the **query string first**
+(`?token=...`), then form body, then JSON body.
+
+- Create the token first in **Settings → توکن API**. The token *description* acts as an
+  allowed **Host suffix** (a token described as `example.com` works from
+  `panel.example.com` too; empty description = any Host). The *IP* field accepts an
+  exact IP, an empty value (any IP) or a CIDR range like `0.0.0.0/0`.
+- Traffic values are in **MB** (20000 = 20 GB); `0`/empty = unlimited.
+- First-connection users: `finishdate="2100-01-01"` + `days` — subscription starts and
+  expires `days` after the user's **first login**.
 - `multiuser` = number of simultaneous connections.
-- Success (legacy methods): `{"data": ..., "response_code": 200, "response_desc": "..."}`
-- Success (newer methods): `{"status": 200, "data": ..., "message": "..."}`
+- Response format (verified against the reference API):
+  `{"data": ..., "response_code": 200, "response_desc": "..."}`
+- Unknown method → **empty response body** (like the reference API).
+- Missing/invalid token → `{"data":"Token is empty","response_code":200,"response_desc":"Token is empty"}`
 
-| Method | Description | Parameters |
+| Method | Behaviour (verified) | Parameters |
 |---|---|---|
-| `adduser` | Create user | `username*`, `password*`, `email`, `mobile`, `multiuser`, `finishdate`, `traffic` (MB), `days`, `referral`, `telegramid` |
-| `edituser` | Edit user | `username*` + any adduser field (`password`, `traffic`, `finishdate`, ...) |
-| `deleteuser` | Delete user (system account too) | `username*` |
-| `suspenduser` | Suspend + lock + kill sessions | `username*` |
-| `unsuspenduser` | Unsuspend | `username*` |
-| `userinfo` | Full user info + ssh link | `username*` |
-| `getusertraffic` | Used traffic (MB) | `username*` |
-| `alluser` | List all users | — |
-| `changepassword` | Change user password | `username*`, `password*` |
-| `online` | Online users (username, ip, pid) | — |
-| `newbackup` ⚡ | Create DB backup | — |
-| `serverinfo` ⚡ | memory / cpu / disk % | — |
-| `resettraffic` ⚡ | Reset traffic counters | `username*` |
+| `adduser` | missing user/pass → code `300` `"user empty"`; duplicate → `300` `"user exists"`; success → `"true"` | `username*`, `password*`, `email`, `mobile`, `multiuser`, `finishdate`, `traffic` (MB), `days`, `referral`, `telegramid` |
+| `edituser` | nonexistent user → empty body; success → `"true"` | `username*` + any adduser field |
+| `deleteuser` | always success, `data: true` (boolean) — also deletes the system account | `username*` |
+| `suspenduser` | always success (`data:null`) | `username` |
+| `unsuspenduser` | missing username → empty body | `username*` |
+| `userinfo` | raw row + `sshnapsternetv` (base64 app config), `sshnetmod` (`ssh://user:pass@host:port#user`) | `username` |
+| `getusertraffic` | `{"0":{"id","user","download","upload","total"},"total":N}` — MB | `username` |
+| `alluser` | all rows with the 20 family fields (`info`, `userport`, `usersub`, `shadowport`, `guid`, `signbox`, `signbox2` included) | — |
+| `changepassword` | missing params → empty body; success → `"password changed"` | `username*`, `password*` |
+| `online` | `[{username, ip, pid}]` | — |
+| `newbackup` ⚡ | creates DB backup, returns `[{status, link, filename, type}]` | — |
+| `serverinfo` ⚡ | `[{memory, cpu, disk}]` percents | — |
+| `resettraffic` ⚡ | always success | `username` |
 
 ### Examples | مثال‌ها
 
@@ -112,7 +133,7 @@ curl -s -X POST "$BASE" -d "token=$TOKEN&method=deleteuser&username=newuser"
 curl -s -X POST "$BASE" -d "token=$TOKEN&method=suspenduser&username=newuser"
 curl -s -X POST "$BASE" -d "token=$TOKEN&method=unsuspenduser&username=newuser"
 
-# user info (traffic in MB, includes sshlink)
+# user info (traffic in MB, includes sshnapsternetv / sshnetmod links)
 curl -s -X POST "$BASE" -d "token=$TOKEN&method=userinfo&username=newuser"
 
 # user traffic / all users / online users
@@ -129,16 +150,15 @@ curl -s -X POST "$BASE?token=$TOKEN" -d "method=newbackup"
 curl -s -X POST "$BASE?token=$TOKEN" -d "method=resettraffic&username=newuser"
 ```
 
-Error responses: `400 Missing/Invalid params`, `401 Token Required`, `403 Invalid Token / IP Not Allowed`, e.g.
-`{"data":null,"response_code":403,"response_desc":"Invalid Token"}`
-
 ---
 
 ## 🖥️ CLI | ترمینال
 
 ```bash
-prosn          # interactive menu: list/add/delete users, online, renew, reset traffic, info, SSL
+prosn          # 40-item console (install/update, SSL, ports, backup, check,
+               #  install/remove options, utilities, xray — family-panel layout)
 prosn ssl      # install free SSL certificate (Let's Encrypt / certbot)
+prosncheck     # server/panel status checker (console item 8)
 listen         # listening ports
 ```
 
@@ -146,9 +166,13 @@ listen         # listening ports
 
 ## 📋 Database | دیتابیس
 
-MySQL/MariaDB database `prosn` — tables: `users`, `setting`, `tokens`, `trafficlog`. The panel admin credentials are also the MySQL user for the DB.
+MySQL/MariaDB database `prosn` — tables: `users`, `setting`, `tokens`, `trafficlog`.
+The panel admin credentials are also the MySQL user for the DB (same pattern as the
+original panel).
 
-`users.traffic` limit and `upload`/`download` usage are stored in **MB**. `trafficlog` accumulates daily MB for the dashboard chart.
+`users.traffic` limit and `upload`/`download` usage are stored in **MB**.
+`users.enable` is `true` / `false` / `expired` — the same states the family panels use,
+so migrated and exported data stay consistent.
 
 ---
 
