@@ -333,6 +333,54 @@ function tg_send_all_users(string $text): int
     return $ok;
 }
 
+/* ensure a webhook secret exists (used to authenticate Telegram callbacks) */
+function tg_ensure_secret(): string
+{
+    $s = get_setting();
+    $secret = trim((string)($s['webhooksecret'] ?? ''));
+    if ($secret !== '') return $secret;
+    $secret = bin2hex(random_bytes(16));
+    db_exec("UPDATE setting SET webhooksecret = ? WHERE id = 1", 's', [$secret]);
+    return $secret;
+}
+
+/** register the bot webhook (Settings > Telegram bot > set webhook) */
+function tg_set_webhook(): bool
+{
+    $s = get_setting();
+    $token = trim((string)($s['botToken'] ?? ''));
+    if ($token === '') return false;
+    $secret = tg_ensure_secret();
+    $url    = 'http://' . server_ip() . '/bot/webhook.php?s=' . $secret;
+    $ch = curl_init("https://api.telegram.org/bot{$token}/setWebhook");
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => http_build_query(['url' => $url]),
+        CURLOPT_TIMEOUT        => 10,
+    ]);
+    $res = curl_exec($ch);
+    curl_close($ch);
+    if (!$res) return false;
+    $j = json_decode((string)$res, true);
+    return (bool)($j['ok'] ?? false);
+}
+
+/** remove the bot webhook */
+function tg_delete_webhook(): bool
+{
+    $s = get_setting();
+    $token = trim((string)($s['botToken'] ?? ''));
+    if ($token === '') return false;
+    $ch = curl_init("https://api.telegram.org/bot{$token}/deleteWebhook");
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
+    $res = curl_exec($ch);
+    curl_close($ch);
+    if (!$res) return false;
+    $j = json_decode((string)$res, true);
+    return (bool)($j['ok'] ?? false);
+}
+
 /* ------------------------------------------------------------
  * Security
  * ---------------------------------------------------------- */
