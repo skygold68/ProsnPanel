@@ -210,7 +210,7 @@ $serverIp = server_ip();
             <td><?= (int)$u['id'] ?></td>
             <td class="fw-bold"><?= htmlspecialchars($u['username']) ?></td>
             <td><code class="user-pass" data-pass="<?= htmlspecialchars($u['password']) ?>">••••••</code></td>
-            <td class="small"><?= htmlspecialchars($u['mobile']) ?><br><span class="text-muted"><?= htmlspecialchars($u['email']) ?></span></td>
+            <td class="small"><?= htmlspecialchars($u['mobile']) ?><br><span class="text-muted"><?= htmlspecialchars($u['email']) ?></span><br><span class="badge bg-light text-dark border">معرف: <?= htmlspecialchars((string)($u['referral'] ?? '') ?: '—') ?></span></td>
             <td class="small"><?= htmlspecialchars((string)($u['startdate'] ?? '—')) ?></td>
             <td class="small"><?= htmlspecialchars((string)($u['finishdate'] ?? '—')) ?></td>
             <td>
