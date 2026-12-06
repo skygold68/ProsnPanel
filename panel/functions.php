@@ -65,7 +65,7 @@ function get_system_uid(string $username): int
 }
 
 /* ------------------------------------------------------------
- * Online users  (based on `who`, like the original panel)
+ * Online users  (based on `who`)
  * return: [ ['username' => .., 'ip' => .., 'pid' => ..], ... ]
  * ---------------------------------------------------------- */
 function online_users(): array
@@ -170,7 +170,7 @@ function server_traffic_bytes(): array
 /**
  * Creates DB row + system user.
  * $opts keys: email, mobile, multiuser, finishdate (Y-m-d), traffic (MB), days, referral, telegramid
- * finishdate == '2100-01-01' + days>0  => activate on first connection (like original panel)
+ * finishdate == '2100-01-01' + days>0  => activate on first connection
  */
 function prosn_create_user(string $username, string $password, array $opts = []): array
 {

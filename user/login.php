@@ -36,6 +36,8 @@ $error = $_GET['error'] ?? '';
           <div class="alert alert-danger py-2 small text-center">نام کاربری یا رمز عبور اشتباه است</div>
         <?php elseif ($error === '2'): ?>
           <div class="alert alert-warning py-2 small text-center">حساب شما غیرفعال است؛ با پشتیبانی تماس بگیرید</div>
+        <?php elseif ($error === '3'): ?>
+          <div class="alert alert-danger py-2 small text-center">تلاش ناموفق بیش از حد مجاز؛ لطفاً ۵ دقیقه دیگر دوباره امتحان کنید</div>
         <?php endif; ?>
         <form method="post" action="logincheck.php">
           <div class="mb-3">
