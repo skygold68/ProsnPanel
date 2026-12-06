@@ -36,6 +36,8 @@ global $PANEL_TITLE;
           <div class="alert alert-danger py-2 small text-center">نام کاربری یا رمز عبور اشتباه است</div>
         <?php elseif ($error === '2'): ?>
           <div class="alert alert-danger py-2 small text-center">برای ورود ابتدا یک توکن امنیتی معتبر ارسال کنید (CSRF)</div>
+        <?php elseif ($error === '3'): ?>
+          <div class="alert alert-danger py-2 small text-center">تلاش ناموفق بیش از حد مجاز؛ چند دقیقه دیگر دوباره امتحان کنید (ضدهاکر)</div>
         <?php endif; ?>
         <form method="post" action="logincheck.php">
           <input type="hidden" name="csrf" value="<?= csrf_token() ?>">

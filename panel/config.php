@@ -7,7 +7,7 @@
 
 /* ---- Panel ---- */
 $PANEL_TITLE   = 'پنل مدیریت ProSn';
-$PANEL_VERSION = '1.0.0';
+$PANEL_VERSION = '1.1.0';
 
 /* ---- Database (panel admin user is also the MySQL user) ---- */
 $DB_HOST = 'localhost';

@@ -124,3 +124,17 @@ function today(): string
 {
     return date('Y-m-d');
 }
+
+/* ------------------------------------------------------------
+ * Lightweight self-migration (idempotent, v1.1)
+ * ensures new setting columns exist on upgraded installs
+ * ---------------------------------------------------------- */
+try {
+    $prosnCols = array_column(db_fetch_all("SHOW COLUMNS FROM setting"), 'Field');
+    if (!in_array('tuicport', $prosnCols, true))       db_exec("ALTER TABLE setting ADD COLUMN tuicport INT NOT NULL DEFAULT 0");
+    if (!in_array('antihackermax', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN antihackermax INT NOT NULL DEFAULT 5");
+    if (!in_array('antihackerlock', $prosnCols, true)) db_exec("ALTER TABLE setting ADD COLUMN antihackerlock INT NOT NULL DEFAULT 10");
+    if (!in_array('webhooksecret', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN webhooksecret VARCHAR(64) NOT NULL DEFAULT ''");
+} catch (Throwable $e) {
+    /* best-effort migration; never break the panel on older schemas */
+}
