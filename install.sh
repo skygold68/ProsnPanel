@@ -10,7 +10,7 @@ REPO="skygold68/ProsnPanel"
 BRANCH="main"
 DBNAME="prosn"
 
-red='\033'; green='\033'; yellow='\033'; plain='\033'
+red='\033[0;31m'; green='\033[0;32m'; yellow='\033[0;33m'; plain='\033[0m'
 
 info() { echo -e "${green}$1${plain}"; }
 warn() { echo -e "${yellow}$1${plain}"; }
@@ -46,13 +46,13 @@ if [ -n "$olduser" ]; then
 else
     adminusername="admin"
     echo -e "\nPlease input Panel admin user."
-    printf "Default user name is \e%s\e, let it blank to use this user name: " "${adminusername}"
+    printf "Default user name is \e[33m%s\e[0m, let it blank to use this user name: " "${adminusername}"
     read -r usernametmp
     [ -n "${usernametmp}" ] && adminusername="${usernametmp}"
 
     adminpassword="123456"
     echo -e "\nPlease input Panel admin password."
-    printf "Default password is \e%s\e, let it blank to use this password : " "${adminpassword}"
+    printf "Default password is \e[33m%s\e[0m, let it blank to use this password : " "${adminpassword}"
     read -r passwordtmp
     [ -n "${passwordtmp}" ] && adminpassword="${passwordtmp}"
 
@@ -292,9 +292,9 @@ echo ""
 printf "Panel Link    : http://%s/p\n" "$ipv4"
 printf "API Endpoint  : http://%s/apiV1/api.php\n" "$ipv4"
 printf "User Panel    : http://%s/user/\n" "$ipv4"
-printf "UserName      : \e%s\e\n" "${adminusername}"
-printf "Password      : \e%s\e\n" "${adminpassword}"
-printf "SSH Port      : \e%s\e\n" "$sshport"
+printf "UserName      : \e[31m%s\e[0m\n" "${adminusername}"
+printf "Password      : \e[31m%s\e[0m\n" "${adminpassword}"
+printf "SSH Port      : \e[31m%s\e[0m\n" "$sshport"
 echo ""
 echo -e "Now you can use the ${green}prosn${plain}, ${green}prosncheck${plain} and ${green}listen${plain} commands in terminal."
 echo -e "API: create a token in Settings > توکن API, then POST methods to /apiV1/api.php"
