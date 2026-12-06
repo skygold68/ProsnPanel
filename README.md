@@ -7,7 +7,7 @@ A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic 
 - Panel: `http://SERVER_IP/p`
 - API: `POST http://SERVER_IP/apiV1/api.php`
 - User panel: `http://SERVER_IP/user/`
-- CLI menu: `prosn` (terminal)
+- CLI menu: `prosn` (terminal) — `prosn ssl` installs a free Let's Encrypt certificate
 
 ---
 
@@ -22,7 +22,7 @@ A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic 
 - افزودن کاربر تکی و **ساخت گروهی** (تعداد + پیشوند + شماره شروع + نوع و طول رمز تصادفی)
 - تمدید اشتراک (۱/۲/۳/۶/۱۲ ماه)، تعلیق/رفع تعلیق، بازنشانی ترافیک، حذف، **QR اتصال**
 - **لاگ ورود/خروج هر کاربر** (از `last`)
-- **لیست کاربران آنلاین** با IP و PID
+- **لیست کاربران آنلاین** با IP و PID (تشخیص بر اساس اتصال‌های فعال SSH — کاربران تونل بدون PTY هم نمایش داده می‌شوند)
 - خروجی **اکسل (CSV)** لیست کاربران
 - جستجو و فیلتر وضعیت کاربران
 - **صفر کردن ترافیک همه کاربران** با یک کلیک
@@ -137,7 +137,8 @@ Error responses: `400 Missing/Invalid params`, `401 Token Required`, `403 Invali
 ## 🖥️ CLI | ترمینال
 
 ```bash
-prosn          # interactive menu: list/add/delete users, online, renew, reset traffic, info
+prosn          # interactive menu: list/add/delete users, online, renew, reset traffic, info, SSL
+prosn ssl      # install free SSL certificate (Let's Encrypt / certbot)
 listen         # listening ports
 ```
 

@@ -64,10 +64,19 @@ del_user() {
 
 online_list() {
     echo ""
-    echo -e "${BLUE}Online users:${NC}"
-    sudo /usr/bin/who
+    echo -e "${BLUE}Online users (active SSH connections):${NC}"
+    port=$(Q "select sshport from setting where id=1"); port=${port:-22}
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED 2>/dev/null \
+            | awk 'tolower($1) ~ /^sshd/ && tolower($3) != "root" { ip=$9; sub(/.*->/,"",ip); sub(/:[0-9]+$/,"",ip); print $3, ip }' \
+            | sort -u
+        count=$(lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED 2>/dev/null | awk 'tolower($1) ~ /^sshd/ && tolower($3) != "root" { print $3 "->" $9 }' | sort -u | wc -l)
+    else
+        sudo /usr/bin/who
+        count=$(sudo /usr/bin/who 2>/dev/null | grep -cE "^\S+" || echo 0)
+    fi
     echo ""
-    echo -e "Count: $(sudo /usr/bin/who 2>/dev/null | grep -cE "^\S+" || echo 0)"
+    echo -e "Count: ${count:-0}"
 }
 
 renew_user() {
@@ -122,6 +131,42 @@ toggle_user() {
     fi
 }
 
+install_ssl() {
+    read -rp "Domain (e.g. panel.example.com): " domain
+    if ! echo "$domain" | grep -qE '^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$'; then
+        echo -e "${RED}Invalid domain${NC}"
+        return
+    fi
+    if ! command -v certbot >/dev/null 2>&1; then
+        echo -e "${YELLOW}Installing certbot...${NC}"
+        apt-get update -y -qq >/dev/null 2>&1
+        apt-get install -y -qq certbot python3-certbot-apache >/dev/null 2>&1
+    fi
+    command -v certbot >/dev/null 2>&1 || { echo -e "${RED}certbot installation failed${NC}"; return; }
+    echo "1) Apache mode   (recommended - panel uses Apache)"
+    echo "2) Standalone    (stops Apache temporarily, uses port 80)"
+    read -rp "Mode [1/2]: " m
+    case "$m" in
+        2)
+            systemctl stop apache2 2>/dev/null
+            certbot certonly --standalone -d "$domain" --non-interactive --agree-tos --register-unsafely-without-email
+            systemctl start apache2 2>/dev/null
+            ;;
+        *)
+            certbot --apache -d "$domain" --non-interactive --agree-tos --register-unsafely-without-email
+            ;;
+    esac
+    if [ -d "/etc/letsencrypt/live/${domain}" ]; then
+        echo ""
+        echo -e "${GREEN}SSL certificate installed for ${domain}${NC}"
+        echo -e "${GREEN}Cert :${NC} /etc/letsencrypt/live/${domain}/fullchain.pem"
+        echo -e "${GREEN}Key  :${NC} /etc/letsencrypt/live/${domain}/privkey.pem"
+        echo -e "Panel is now also available at: https://${domain}/p"
+    else
+        echo -e "${RED}Certificate not created - check DNS A record for ${domain} and open port 80${NC}"
+    fi
+}
+
 panel_info() {
     echo ""
     echo -e "${GREEN}Panel Link :${NC} http://${SERVER_IP}/p"
@@ -130,6 +175,12 @@ panel_info() {
     echo -e "${GREEN}SSH Port   :${NC} ${SSHPORT:-22}"
     echo ""
 }
+
+# direct subcommand: prosn ssl
+if [ "${1:-}" = "ssl" ]; then
+    install_ssl
+    exit 0
+fi
 
 while true; do
     clear
@@ -145,6 +196,7 @@ while true; do
     echo " 6) Reset traffic       بازنشانی ترافیک"
     echo " 7) Suspend/Unsuspend   تعلیق / رفع تعلیق"
     echo " 8) Panel info          اطلاعات پنل"
+    echo " 9) Install SSL         نصب گواهی SSL"
     echo " 0) Exit                خروج"
     echo ""
     read -rp "Choose / گزینه: " opt
@@ -157,6 +209,7 @@ while true; do
         6) reset_traffic; read -rp "Enter to continue..." _ ;;
         7) toggle_user;  read -rp "Enter to continue..." _ ;;
         8) panel_info;   read -rp "Enter to continue..." _ ;;
+        9) install_ssl;  read -rp "Enter to continue..." _ ;;
         0) exit 0 ;;
         *) ;;
     esac
