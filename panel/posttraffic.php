@@ -20,8 +20,18 @@ if (!is_file(DAT_FILE)) {
     exit(0);
 }
 
+/* trafficlog exists? (upgraded installs from older schema) */
+db_exec("CREATE TABLE IF NOT EXISTS trafficlog (
+    d DATE NOT NULL,
+    upload BIGINT NOT NULL DEFAULT 0,
+    download BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (d)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
 $lines = @file(DAT_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
 $noticeUsers = [];
+$dayUpMB = 0.0;   // total added traffic this run -> daily log
+$dayDownMB = 0.0;
 
 foreach ($lines as $line) {
     $f = explode("\t", trim($line));
@@ -39,6 +49,8 @@ foreach ($lines as $line) {
         "UPDATE users SET upload = upload + ?, download = download + ?, lastonline = NOW() WHERE username = ?",
         'dds', [round($addUpMB, 2), round($addDownMB, 2), $username]
     );
+    $dayUpMB   += $addUpMB;
+    $dayDownMB += $addDownMB;
 
     /* traffic limit check */
     $limit = (int)$user['traffic'];
@@ -49,6 +61,15 @@ foreach ($lines as $line) {
             $noticeUsers[] = $username;
         }
     }
+}
+
+/* daily traffic log (dashboard chart) */
+if ($dayUpMB > 0 || $dayDownMB > 0) {
+    db_exec(
+        "INSERT INTO trafficlog (d, upload, download) VALUES (CURDATE(), ?, ?)
+         ON DUPLICATE KEY UPDATE upload = upload + VALUES(upload), download = download + VALUES(download)",
+        'dd', [round($dayUpMB, 2), round($dayDownMB, 2)]
+    );
 }
 
 /* telegram notice for users who hit the limit */

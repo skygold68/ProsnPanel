@@ -8,6 +8,8 @@
   const modalEdit = new bootstrap.Modal('#modalEdit');
   const modalRenew = new bootstrap.Modal('#modalRenew');
   const modalQr   = new bootstrap.Modal('#modalQr');
+  const modalOnline = new bootstrap.Modal('#modalOnline');
+  const modalLog  = new bootstrap.Modal('#modalLog');
 
   /* ---------- toast ---------- */
   function toast(msg, ok = true) {
@@ -71,7 +73,10 @@
       action: 'addbulk',
       count: fd.get('count'),
       prefix: fd.get('prefix'),
+      startnum: fd.get('startnum') || 1,
       passmode: fd.get('passmode'),
+      passtype: fd.get('passtype') || 'alnum',
+      passlen: fd.get('passlen') || 8,
       fixedpass: fd.get('fixedpass') || '',
       traffic_gb: fd.get('traffic_gb') || 0,
       days: fd.get('days') || 0,
@@ -118,6 +123,21 @@
       post({ action: 'resettraffic', username: u }).then(r => {
         toast(r.message || r.error, !!r.ok);
         if (r.ok) setTimeout(() => location.reload(), 800);
+      });
+    });
+
+    tr.querySelector('.op-log')?.addEventListener('click', () => {
+      document.getElementById('logTitle').textContent = '(' + u + ')';
+      post({ action: 'userlog', username: u }).then(r => {
+        const body = document.getElementById('logBody');
+        if (r.ok && r.lines.length) {
+          body.textContent = r.lines.join('\n');
+        } else if (r.ok) {
+          body.textContent = 'هیچ رکورد ورود/خروجی برای این کاربر یافت نشد.';
+        } else {
+          body.textContent = r.error || 'خطا';
+        }
+        modalLog.show();
       });
     });
 
@@ -171,6 +191,41 @@
         toast(r.message || r.error, !!r.ok);
         if (r.ok) { modalRenew.hide(); setTimeout(() => location.reload(), 900); }
       });
+    });
+  });
+
+  /* ---------- online users modal ---------- */
+  document.getElementById('modalOnline').addEventListener('show.bs.modal', () => {
+    const body = document.getElementById('onlineBody');
+    post({ action: 'online' }).then(r => {
+      if (!r.ok) { body.innerHTML = '<tr><td colspan="4" class="text-center text-danger py-3">' + (r.error || 'خطا') + '</td></tr>'; return; }
+      if (!r.users.length) { body.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-3">هیچ کاربری آنلاین نیست</td></tr>'; return; }
+      body.innerHTML = r.users.map((o, i) =>
+        '<tr><td>' + (i + 1) + '</td><td class="fw-bold">' + o.username + '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td></tr>'
+      ).join('');
+    });
+  });
+
+  /* ---------- export users CSV ---------- */
+  document.getElementById('btnExport').addEventListener('click', () => {
+    post({ action: 'exportusers' }).then(r => {
+      if (!r.ok) { toast(r.error || 'خطا', false); return; }
+      const blob = new Blob(["\uFEFF" + r.csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = r.filename;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('فایل خروجی ساخته شد');
+    });
+  });
+
+  /* ---------- reset all traffic ---------- */
+  document.getElementById('btnResetAll').addEventListener('click', () => {
+    if (!confirm('ترافیک مصرفی «همه» کاربران صفر شود؟')) return;
+    post({ action: 'resetalltraffic' }).then(r => {
+      toast(r.message || r.error, !!r.ok);
+      if (r.ok) setTimeout(() => location.reload(), 800);
     });
   });
 })();

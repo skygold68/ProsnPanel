@@ -1,8 +1,9 @@
 <?php
 /*
  * ProSn Panel | user login check
- * verifies SSH credentials against /etc/shadow (like the original panel,
- * www-data has NOPASSWD sudo for /bin/cat)
+ * verifies SSH credentials against /etc/shadow
+ * (www-data has NOPASSWD sudo for /bin/cat)
+ * brute-force guard: 3 wrong tries -> 5 minute lock
  */
 require_once __DIR__ . '/../p/db.php';
 require_once __DIR__ . '/../p/functions.php';
@@ -11,6 +12,13 @@ session_start();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: login.php');
+    exit;
+}
+
+/* brute-force guard */
+$now = time();
+if (!empty($_SESSION['ulock_until']) && $now < (int)$_SESSION['ulock_until']) {
+    header('Location: login.php?error=3');
     exit;
 }
 
@@ -44,9 +52,17 @@ if (is_string($hash) && strlen($hash) > 10) {
 }
 
 if (!$valid) {
+    $_SESSION['ufails'] = (int)($_SESSION['ufails'] ?? 0) + 1;
+    if ((int)$_SESSION['ufails'] >= 3) {
+        $_SESSION['ulock_until'] = $now + 300;   // 5 minutes
+        $_SESSION['ufails'] = 0;
+    }
     header('Location: login.php?error=1');
     exit;
 }
+
+$_SESSION['ufails'] = 0;
+unset($_SESSION['ulock_until']);
 
 $user = check_user_exists($username);
 if (!$user) {

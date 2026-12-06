@@ -14,9 +14,11 @@ if (!csrf_check($_POST['csrf'] ?? null)) {
 $action = (string)($_POST['action'] ?? '');
 
 /* ---------- helpers for ajax ---------- */
-function random_password(int $len = 8): string
+function random_password(int $len = 8, string $type = 'alnum'): string
 {
     $chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    if ($type === 'num')   $chars = '0123456789';
+    if ($type === 'alpha') $chars = 'abcdefghjkmnpqrstuvwxyz';
     $p = '';
     for ($i = 0; $i < $len; $i++) $p .= $chars[random_int(0, strlen($chars) - 1)];
     return $p;
@@ -48,10 +50,13 @@ switch ($action) {
 
     /* ================= bulk users ================= */
     case 'addbulk': {
-        $count  = max(1, min(100, (int)($_POST['count'] ?? 1)));
-        $prefix = preg_replace('/[^a-zA-Z0-9._-]/', '', (string)($_POST['prefix'] ?? 'user'));
+        $count    = max(1, min(100, (int)($_POST['count'] ?? 1)));
+        $prefix   = preg_replace('/[^a-zA-Z0-9._-]/', '', (string)($_POST['prefix'] ?? 'user'));
+        $startnum = max(1, (int)($_POST['startnum'] ?? 1));
         if ($prefix === '') json_out(['ok' => false, 'error' => 'Invalid Prefix']);
         $passmode = (string)($_POST['passmode'] ?? 'random');
+        $passtype = (string)($_POST['passtype'] ?? 'alnum');   // alnum | num | alpha
+        $passlen  = max(4, min(32, (int)($_POST['passlen'] ?? 8)));
         $fixed    = (string)($_POST['fixedpass'] ?? '');
         $trafficGB = (float)($_POST['traffic_gb'] ?? 0);
         $trafficMB = $trafficGB > 0 ? (int)round($trafficGB * 1024) : 0;
@@ -59,10 +64,10 @@ switch ($action) {
         $multi = max(1, (int)($_POST['multiuser'] ?? 1));
 
         $created = []; $failed = [];
-        for ($i = 1; $i <= $count; $i++) {
-            $username = $prefix . $i;
+        for ($i = 0; $i < $count; $i++) {
+            $username = $prefix . ($startnum + $i);
             if (check_user_exists($username) || system_user_exists($username)) { $failed[] = $username; continue; }
-            $password = $passmode === 'same' ? $username : ($passmode === 'fixed' && $fixed !== '' ? $fixed : random_password());
+            $password = $passmode === 'same' ? $username : ($passmode === 'fixed' && $fixed !== '' ? $fixed : random_password($passlen, $passtype));
             $res = prosn_create_user($username, $password, ['traffic' => $trafficMB, 'days' => $days, 'multiuser' => $multi]);
             if ($res['ok']) $created[] = ['username' => $username, 'password' => $password];
             else $failed[] = $username;
@@ -162,6 +167,45 @@ switch ($action) {
     /* ================= online users ================= */
     case 'online': {
         json_out(['ok' => true, 'users' => online_users()]);
+    }
+
+    /* ================= reset ALL users traffic ================= */
+    case 'resetalltraffic': {
+        db_exec("UPDATE users SET upload = 0, download = 0");
+        json_out(['ok' => true, 'message' => 'ترافیک همه کاربران بازنشانی شد']);
+    }
+
+    /* ================= export users CSV ================= */
+    case 'exportusers': {
+        $rows = db_fetch_all("SELECT * FROM users ORDER BY id");
+        $head = ['id', 'username', 'password', 'email', 'mobile', 'multiuser',
+                 'startdate', 'finishdate', 'traffic_limit_MB', 'upload_MB', 'download_MB',
+                 'status', 'createdate'];
+        $out = fopen('php://temp', 'r+');
+        fputcsv($out, $head);
+        foreach ($rows as $r) {
+            fputcsv($out, [
+                $r['id'], $r['username'], $r['password'], $r['email'], $r['mobile'],
+                $r['multiuser'], (string)($r['startdate'] ?? ''), (string)($r['finishdate'] ?? ''),
+                $r['traffic'], $r['upload'], $r['download'],
+                user_status($r), $r['createdate'],
+            ]);
+        }
+        rewind($out);
+        $csv = stream_get_contents($out) ?: '';
+        fclose($out);
+        json_out(['ok' => true, 'csv' => $csv, 'filename' => 'prosn-users-' . date('Y-m-d') . '.csv']);
+    }
+
+    /* ================= user login log ================= */
+    case 'userlog': {
+        $username = trim((string)($_POST['username'] ?? ''));
+        if (!preg_match('/^[a-zA-Z][a-zA-Z0-9._-]{0,31}$/', $username)) {
+            json_out(['ok' => false, 'error' => 'Invalid Username']);
+        }
+        $out = sx('/usr/bin/last -n 30 -F ' . escapeshellarg($username));
+        $lines = array_filter(preg_split('/\r?\n/', trim((string)$out)) ?: [], fn ($l) => $l !== '' && !str_starts_with($l, 'wtmp begins'));
+        json_out(['ok' => true, 'username' => $username, 'lines' => array_values($lines)]);
     }
 
     default:
