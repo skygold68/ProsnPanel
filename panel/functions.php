@@ -39,7 +39,7 @@ function set_system_password(string $username, string $password): bool
 
 function delete_system_user(string $username): void
 {
-    $u  = escapeshellarg($username);
+    $u = escapeshellarg($username);
     sx('/usr/sbin/userdel -r ' . $u);
 }
 
@@ -266,7 +266,8 @@ function prosn_create_user(string $username, string $password, array $opts = [])
     $uid = get_system_uid($username);
 
     db_exec(
-        "INSERT INTO users (username,password,email,mobile,multiuser,startdate,finishdate,enable,traffic,days,referral,telegramid,uid)\n         VALUES (?,?,?,?,?,?,?,'true',?,?,?,?,?)",
+        "INSERT INTO users (username,password,email,mobile,multiuser,startdate,finishdate,enable,traffic,days,referral,telegramid,uid)
+         VALUES (?,?,?,?,?,?,?,'true',?,?,?,?,?)",
         'ssssissiissi',
         [
             $username, $password, $email, $mobile, $multiuser,
