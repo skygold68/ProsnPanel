@@ -32,8 +32,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'changeport': {
                 $ssh  = (int)($_POST['sshport'] ?? 22);
                 $udp  = (int)($_POST['udpport'] ?? 7300);
-                if ($ssh > 0 && $ssh < 65536 && $udp > 0 && $udp < 65536) {
-                    db_exec("UPDATE setting SET sshport = ?, udpport = ? WHERE id = 1", 'ii', [$ssh, $udp]);
+                $dropbear = (int)($_POST['dropbearport'] ?? 0);
+                if ($ssh > 0 && $ssh < 65536 && $udp > 0 && $udp < 65536 && $dropbear >= 0 && $dropbear < 65536) {
+                    db_exec("UPDATE setting SET sshport = ?, udpport = ?, dropbearport = ? WHERE id = 1", 'iii', [$ssh, $udp, $dropbear]);
                     /* update sshd_config via sudo sed (www-data can't write the file directly) */
                     sx('/usr/bin/sed -i "s/^Port [0-9]\\+/Port ' . $ssh . '/" /etc/ssh/sshd_config');
                     $portCount = (int)trim((string)shell_exec('grep -c "^Port" /etc/ssh/sshd_config 2>/dev/null'));
@@ -42,7 +43,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         sx("/usr/bin/sed -i '\$a Port " . $ssh . "' /etc/ssh/sshd_config");
                     }
                     shell_exec('sudo /bin/systemctl restart sshd 2>/dev/null');
-                    $msg = 'پورت‌ها تغییر کرد و سرویس SSH ری‌استارت شد';
+                    /* dropbear: apply only when it is installed */
+                    if ($dropbear > 0 && trim((string)shell_exec('command -v dropbear 2>/dev/null')) !== '') {
+                        sx("/usr/bin/sed -i 's/^DROPBEAR_PORT=.*/DROPBEAR_PORT=" . $dropbear . "/' /etc/default/dropbear");
+                        shell_exec('sudo /bin/systemctl restart dropbear 2>/dev/null');
+                        $msg = 'پورت‌ها تغییر کرد (SSH و DropBear ری‌استارت شدند)';
+                    } else {
+                        $msg = 'پورت‌ها تغییر کرد و سرویس SSH ری‌استارت شد';
+                    }
                 } else {
                     $err = 'پورت نامعتبر است';
                 }
@@ -302,6 +310,8 @@ $csrf = csrf_token();
             <input name="sshport" type="number" class="form-control" min="1" max="65535" value="<?= (int)$s['sshport'] ?>"></div>
           <div class="col-12 col-md-6"><label class="form-label small">پورت UDP (محفوظ)</label>
             <input name="udpport" type="number" class="form-control" min="1" max="65535" value="<?= (int)$s['udpport'] ?>"></div>
+          <div class="col-12 col-md-6"><label class="form-label small">پورت DropBear (۰ = نصب نشده/غیرفعال)</label>
+            <input name="dropbearport" type="number" class="form-control" min="0" max="65535" value="<?= (int)($s['dropbearport'] ?? 0) ?>"></div>
           <div class="col-12"><button class="btn btn-primary"><i class="bi bi-arrow-repeat"></i> ذخیره و ری‌استارت SSH</button></div>
         </form>
       </div>
