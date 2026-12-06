@@ -448,7 +448,7 @@ function prosn_restore_backup_file_inner(string $path): array
     }
 
     /* MariaDB sandbox-mode marker would fail on mysqli — drop it */
-    $sql = preg_replace('/^\/M!999999\\\\- enable the sandbox mode \*\/\s*/i', '', $sql);
+    $sql = preg_replace('/^\/\*M!999999\\\\- enable the sandbox mode \*\/\s*/i', '', $sql);
     $sql = prosn_backup_strip_db_lines($sql);
 
     /* widen schema BEFORE mapped rows arrive */
