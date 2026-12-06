@@ -1,11 +1,11 @@
 # پنل مدیریت ProSn | ProSn Panel
 
-پنل کامل مدیریت کاربران SSH برای اوبونتو — رابط وب فارسی راست‌به‌چپ، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با نسخه‌های خانواده**.
+پنل کامل مدیریت کاربران SSH برای اوبونتو — رابط وب فارسی راست‌به‌چپ، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با ShahanPanel**.
 
 - لینک پنل: `http://SERVER_IP/p`
 - API: `POST http://SERVER_IP/apiV1/api.php`
 - پنل کاربر: `http://SERVER_IP/user/`
-- منوی ترمینال: دستور `prosn` (کنسول ۴۰ آیتمی هم‌طرح با نسخه‌های خانواده) — با `prosn ssl` گواهی SSL رایگان نصب می‌شود
+- منوی ترمینال: دستور `prosn`
 
 ## ✨ ویژگی‌ها
 
@@ -21,9 +21,9 @@
 - 🔑 تغییر نام کاربری و رمز مدیر
 - 🔌 تغییر پورت SSH و UDP
 - 🔑 مدیریت توکن API (ساخت با IP مجاز و توضیحات، تمدید، حذف)
-- 💾 پشتیبان‌گیری: لیست، ساخت، دانلود، بازگردانی، **آپلود فایل .sql**، حذف + حذف همه کاربران + وارد کردن کاربران سیستم
-- 🔄 **بازگردانی بکاپ نسخه‌های دیگر خانواده:** فایل .sql را آپلود کنید؛ ساختار دیتابیس خودکار تشخیص داده شده و کاربران، ترافیک مصرفی، توکن‌های API و اطلاعات ورود مدیر به ProSn منتقل می‌شود
-- 🤖 ربات تلگرام: توکن ربات، Admin ID، متن پیام‌های تمدید/اتمام ترافیک/انقضا، تست اتصال، ارسال پیام گروهی، **وب‌هوک تعاملی (دستورهای /status و /link برای کاربران)**
+- 💾 پشتیبان‌گیری: لیست، ساخت، دانلود، بازگردانی، حذف + حذف همه کاربران + وارد کردن کاربران سیستم
+- 📤 **بازگردانی با آپلود فایل** — بکاپ پنل‌های هم‌خانواده به‌صورت خودکار تشخیص داده شده، به ساختار ProSn تبدیل می‌شود (کاربران + ترافیک مصرفی + توکن‌ها + تنظیمات) و حساب سیستمی کاربران دوباره ساخته می‌شود
+- 🤖 ربات تلگرام: توکن ربات، Admin ID، متن پیام‌های تمدید/اتمام ترافیک/انقضا، تست اتصال، ارسال پیام گروهی
 - 🎁 هدیه روزانه: افزودن روز و ترافیک به همه کاربران
 - ⏳ حذف خودکار کاربران منقضی (بعد از N روز)
 - 💬 پیام اتصال (Banner هنگام اتصال SSH)
@@ -34,8 +34,14 @@
 |---|---|---|
 | `expire.php` | هر دقیقه | فعال‌سازی اشتراک از اولین اتصال، منقضی‌سازی، حذف خودکار منقضی‌ها، پیام تلگرام |
 | `posttraffic.php` | هر دقیقه | نمونه‌برداری ترافیک با nethogs و ذخیره مصرف هر کاربر (MB) |
-| `killusers.sh` | هر دقیقه | قفل و قطع کاربران غیرفعال/منقضی/اتمام ترافیک |
+| `killusers.sh` | هر دقیقه | قفل و قطع کاربران غیرفعال/منقضی/اتمام ترافیک + پاکسازی حساب‌های یتیم |
 | `autobackup.php` | هر ساعت | پشتیبان‌گیری بر اساس تنظیم |
+
+### امنیت کاربران تونل
+- هر کاربر پنل در گروه `jailed` قرار می‌گیرد و در sshd قانون `Match group jailed → ForceCommand /bin/false` دارد؛ تونل SSH (مثل npvtunnel) کاملاً کار می‌کند ولی اجرای هر دستوری روی سرور برای کاربر غیرممکن است.
+- حساب کاربران بدون دایرکتوری خانگی ساخته می‌شود (`useradd -M`).
+- حذف کاربر: اول همه سشن‌ها قطع می‌شود، بعد `userdel -f -r` با چند بار تلاش؛ کرون دقیقه‌ای هم حساب‌های یتیم را حذف می‌کند — کاربر حذف‌شده دیگر نمی‌تواند متصل بماند.
+- فایل `config.php` (اعتبارنامه دیتابیس) با دسترسی 640 از دسترس سایر کاربران سیستم خارج است.
 
 ## 🚀 نصب
 
@@ -49,33 +55,32 @@ bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/inst
 
 استک نصب‌شده: Apache2 + PHP 8.1 (یا PHP مخزن توزیع) + MariaDB + nethogs + vnstat + qrencode.
 
-## 🔌 API — دقیقاً مطابق نسخه‌های خانواده
+## 🔌 API — دقیقاً مطابق ShahanPanel
 
-**Endpoint:** `POST /apiV1/api.php` — توکن ابتدا از **query string** (`?token=...`) خوانده می‌شود، سپس body (form-urlencoded یا JSON).
+**Endpoint:** `POST /apiV1/api.php` — توکن در body (form-urlencoded یا JSON) یا query string (`?token=...`)
 
-- اول از **تنظیمات → توکن API** یک توکن بسازید. «توضیحات» توکن نقش پسوند دامنه مجاز را دارد (توکنی با توضیح `example.com` از `panel.example.com` هم پذیرفته می‌شود؛ خالی = هر دامنه‌ای). فیلد IP دقیق، خالی (همه IPها) یا CIDR مثل `0.0.0.0/0` می‌پذیرد.
-- مقادیر ترافیک به **مگابایت** هستند (20000 = 20 گیگابایت)؛ `0`/خالی = نامحدود.
+- اول از **تنظیمات → توکن API** یک توکن بسازید (می‌توانید IP مجاز تعیین کنید).
+- مقادیر ترافیک به **مگابایت** هستند (20000 = 20 گیگابایت).
 - کاربر «اولین اتصال»: `finishdate="2100-01-01"` + `days` — اشتراک از اولین لاگین کاربر شروع می‌شود.
 - `multiuser` = تعداد اتصال همزمان مجاز.
-- فرمت پاسخ (مطابق API مرجع): `{"data": ..., "response_code": 200, "response_desc": "..."}`
-- متد ناشناخته → **بدنه پاسخ خالی** (مثل API مرجع).
-- توکن نامعتبر/خالی → `{"data":"Token is empty","response_code":200,"response_desc":"Token is empty"}`
+- پاسخ متدهای اصلی: `{"data": ..., "response_code": 200, "response_desc": "..."}`
+- پاسخ متدهای جدیدتر: `{"status": 200, "data": ..., "message": "..."}`
 
-| متد | رفتار (بررسی‌شده روی API مرجع) | پارامترها |
+| متد | توضیح | پارامترها |
 |---|---|---|
-| `adduser` | نبودن user/pass → کد `300` و `"user empty"`؛ تکراری بودن → `300` و `"user exists"`؛ موفق → `"true"` | `username*`، `password*` + بقیه فیلدها |
-| `edituser` | کاربر ناموجود → پاسخ خالی؛ موفق → `"true"` | `username*` + هر فیلد adduser |
-| `deleteuser` | همیشه موفق، `data: true` (بولین) — حساب سیستمی هم حذف می‌شود | `username*` |
-| `suspenduser` | همیشه موفق (`data:null`) | `username` |
-| `unsuspenduser` | نبودن username → پاسخ خالی | `username*` |
-| `userinfo` | ردیف کامل + `sshnapsternetv` (کانفیگ base64 اپلیکیشن) و `sshnetmod` (`ssh://user:pass@host:port#user`) | `username` |
-| `getusertraffic` | `{"0":{"id","user","download","upload","total"},"total":N}` — مگابایت | `username` |
-| `alluser` | همه ردیف‌ها با ۲۰ فیلد خانواده (شامل `info`، `userport`، `usersub`، `shadowport`، `guid`، `signbox`، `signbox2`) | — |
-| `changepassword` | پارامتر ناقص → پاسخ خالی؛ موفق → `"password changed"` | `username*`، `password*` |
-| `online` | `[{username, ip, pid}]` | — |
-| `newbackup` ⚡ | ساخت پشتیبان + `[{status, link, filename, type}]` | — |
-| `serverinfo` ⚡ | `[{memory, cpu, disk}]` درصد | — |
-| `resettraffic` ⚡ | همیشه موفق | `username*` |
+| `adduser` | ساخت کاربر | `username*`، `password*`، `email`، `mobile`، `multiuser`، `finishdate`، `traffic` (MB)، `days`، `referral`، `telegramid` |
+| `edituser` | ویرایش کاربر | `username*` + هر فیلد adduser |
+| `deleteuser` | حذف کاربر (+ حساب سیستم) | `username*` |
+| `suspenduser` | تعلیق + قفل + قطع سشن‌ها | `username*` |
+| `unsuspenduser` | رفع تعلیق | `username*` |
+| `userinfo` | اطلاعات کامل + لینک اتصال | `username*` |
+| `getusertraffic` | ترافیک مصرفی (MB) | `username*` |
+| `alluser` | لیست همه کاربران | — |
+| `changepassword` | تغییر رمز کاربر | `username*`، `password*` |
+| `online` | کاربران آنلاین (username, ip, pid) | — |
+| `newbackup` ⚡ | ساخت پشتیبان دیتابیس | — |
+| `serverinfo` ⚡ | درصد memory / cpu / disk | — |
+| `resettraffic` ⚡ | بازنشانی ترافیک | `username*` |
 
 ### مثال‌ها
 
@@ -96,7 +101,7 @@ curl -s -X POST "$BASE" -d "token=$TOKEN&method=deleteuser&username=newuser"
 curl -s -X POST "$BASE" -d "token=$TOKEN&method=suspenduser&username=newuser"
 curl -s -X POST "$BASE" -d "token=$TOKEN&method=unsuspenduser&username=newuser"
 
-# اطلاعات کاربر (ترافیک بر حسب MB، شامل sshnapsternetv / sshnetmod)
+# اطلاعات کاربر (ترافیک بر حسب MB، شامل sshlink)
 curl -s -X POST "$BASE" -d "token=$TOKEN&method=userinfo&username=newuser"
 
 # ترافیک کاربر / همه کاربران / آنلاین‌ها
@@ -113,25 +118,19 @@ curl -s -X POST "$BASE?token=$TOKEN" -d "method=newbackup"
 curl -s -X POST "$BASE?token=$TOKEN" -d "method=resettraffic&username=newuser"
 ```
 
-خطاها: نبودن/نامعتبر بودن توکن → `{"data":"Token is empty","response_code":200,"response_desc":"Token is empty"}` — پارامترهای ناقص `adduser` → کد `300`؛ متد ناشناخته → پاسخ خالی.
+خطاها: `400` پارامتر نامعتبر، `401` توکن لازم است، `403` توکن نامعتبر / IP مجاز نیست:
+`{"data":null,"response_code":403,"response_desc":"Invalid Token"}`
 
 ## 🖥️ ترمینال
 
 ```
-prosn        # کنسول ۴۰ آیتمی: نصب/به‌روزرسانی، SSL، پورت‌ها، بکاپ، Check Status،
-             # گزینه‌های نصب/حذف سرویس‌ها، ابزارها، Xray — هم‌طرح نسخه‌های خانواده
-prosn ssl    # نصب گواهی SSL رایگان (Let's Encrypt / certbot)
-prosncheck   # بررسی وضعیت سرور و پنل (آیتم ۸ کنسول)
-listen       # پورت‌های در حال Listen
+prosn     # منوی تعاملی: لیست/افزودن/حذف کاربر، آنلاین‌ها، تمدید، بازنشانی ترافیک، اطلاعات پنل
+listen    # پورت‌های در حال Listen (مثل پنل اصلی)
 ```
-
-## 🔄 مهاجرت از بکاپ نسخه‌های دیگر
-
-تنظیمات → پشتیبان‌گیری → «آپلود فایل»: فایل .sql خروجی نسخه دیگر را آپلود کنید. تشخیص خودکار ساختار، انتقال کاربران (با وضعیت‌های true/false/expired)، ترافیک مصرفی، توکن‌های API و اطلاعات ورود مدیر، و حفظ جداول جانبی dump — بدون اجرای خطوط CREATE DATABASE / USE فایل.
 
 ## 📋 دیتابیس
 
-دیتابیس MariaDB با نام `prosn` — جداول: `users`، `setting`، `tokens`، `trafficlog`. اطلاعات مدیر پنل همان کاربر MySQL دیتابیس است. سقف ترافیک (`traffic`) و مصرف (`upload`/`download`) بر حسب **مگابایت** ذخیره می‌شوند. `users.enable` می‌تواند `true` / `false` / `expired` باشد (مثل نسخه‌های خانواده).
+دیتابیس MariaDB با نام `prosn` — جداول: `users`، `setting`، `tokens`. اطلاعات مدیر پنل همان کاربر MySQL دیتابیس است (مثل پنل اصلی). سقف ترافیک (`traffic`) و مصرف (`upload`/`download`) بر حسب **مگابایت** ذخیره می‌شوند.
 
 ## لایسنس
 
