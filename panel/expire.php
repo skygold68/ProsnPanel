@@ -47,7 +47,9 @@ $toExpire = db_fetch_all(
 );
 $s = get_setting();
 foreach ($toExpire as $u) {
-    db_exec("UPDATE users SET enable = 'false' WHERE username = ?", 's', [$u['username']]);
+    /* enable='expired' — same state name the family panels use,
+     * so imported/expired users read identically from the API too */
+    db_exec("UPDATE users SET enable = 'expired' WHERE username = ?", 's', [$u['username']]);
     $expiredNow[] = $u['username'];
     if (!empty($s['botToken']) && !empty($u['telegramid'])) {
         $msg = (string)($s['expiremsg'] ?? 'اشتراک شما منقضی شد ⏳');

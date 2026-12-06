@@ -12,23 +12,23 @@ USE `prosn`;
 -- Users table
 -- traffic : traffic limit in MB (0 = unlimited)
 -- upload/download : used traffic in MB
--- enable  : 'true' / 'false'
+-- enable  : 'true' / 'false' / 'expired' (like the family panels)
 -- startdate NULL + finishdate '2100-01-01' => activate on first connection
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `users` (
   `id`         INT          NOT NULL AUTO_INCREMENT,
-  `username`   VARCHAR(64)  NOT NULL,
+  `username`   VARCHAR(100) NOT NULL,
   `password`   VARCHAR(128) NOT NULL,
-  `email`      VARCHAR(128) NOT NULL DEFAULT '',
-  `mobile`     VARCHAR(32)  NOT NULL DEFAULT '',
+  `email`      VARCHAR(100) NOT NULL DEFAULT '',
+  `mobile`     VARCHAR(100) NOT NULL DEFAULT '',
   `multiuser`  INT          NOT NULL DEFAULT 1,
   `startdate`  DATE         DEFAULT NULL,
   `finishdate` DATE         DEFAULT NULL,
-  `enable`     ENUM('true','false') NOT NULL DEFAULT 'true',
+  `enable`     VARCHAR(20)  NOT NULL DEFAULT 'true',
   `traffic`    BIGINT       NOT NULL DEFAULT 0,
   `days`       INT          NOT NULL DEFAULT 0,
-  `referral`   VARCHAR(64)  NOT NULL DEFAULT '',
-  `telegramid` VARCHAR(64)  NOT NULL DEFAULT '',
+  `referral`   VARCHAR(100) NOT NULL DEFAULT '',
+  `telegramid` VARCHAR(100) NOT NULL DEFAULT '',
   `upload`     BIGINT       NOT NULL DEFAULT 0,
   `download`   BIGINT       NOT NULL DEFAULT 0,
   `uid`        INT          NOT NULL DEFAULT 0,
@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS `setting` (
 
 -- ------------------------------------------------------------
 -- API tokens table
--- ip = '' means token allowed from any IP
+-- ip = '' means token allowed from any IP (plain IP or CIDR like 0.0.0.0/0)
+-- description doubles as the allowed Host suffix (API compatibility)
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `tokens` (
   `id`          INT          NOT NULL AUTO_INCREMENT,

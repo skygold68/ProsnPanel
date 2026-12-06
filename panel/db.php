@@ -98,7 +98,11 @@ function server_ip(): string
 
 function user_status(array $u): string
 {
-    if (($u['enable'] ?? 'true') !== 'true') {
+    $en = (string)($u['enable'] ?? 'true');
+    if ($en === 'expired') {
+        return 'Expired';
+    }
+    if ($en !== 'true') {
         return 'Deactive';
     }
     $fd = $u['finishdate'] ?? null;
@@ -126,8 +130,11 @@ function today(): string
 }
 
 /* ------------------------------------------------------------
- * Lightweight self-migration (idempotent, v1.1)
- * ensures new setting columns exist on upgraded installs
+ * Lightweight self-migration (idempotent)
+ *  - ensures new setting columns exist on upgraded installs
+ *  - makes users table compatible with backups exported by other
+ *    panels of this family: `enable` may also be 'expired' and
+ *    identity/contact columns are widened to varchar(100)
  * ---------------------------------------------------------- */
 try {
     $prosnCols = array_column(db_fetch_all("SHOW COLUMNS FROM setting"), 'Field');
@@ -135,6 +142,34 @@ try {
     if (!in_array('antihackermax', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN antihackermax INT NOT NULL DEFAULT 5");
     if (!in_array('antihackerlock', $prosnCols, true)) db_exec("ALTER TABLE setting ADD COLUMN antihackerlock INT NOT NULL DEFAULT 10");
     if (!in_array('webhooksecret', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN webhooksecret VARCHAR(64) NOT NULL DEFAULT ''");
+
+    /* users table compatibility widening (idempotent) */
+    $userCols = array_column(db_fetch_all("SHOW COLUMNS FROM users"), 'Field', 'Field');
+    $userTypes = [];
+    foreach (db_fetch_all("SHOW COLUMNS FROM users") as $c) {
+        $userTypes[$c['Field']] = strtolower((string)$c['Type']);
+    }
+    if (isset($userTypes['enable']) && strpos($userTypes['enable'], 'enum') === 0) {
+        db_exec("ALTER TABLE users MODIFY enable VARCHAR(20) NOT NULL DEFAULT 'true'");
+    }
+    if (isset($userTypes['username']) && strpos($userTypes['username'], 'varchar(100)') === false) {
+        db_exec("ALTER TABLE users MODIFY username VARCHAR(100) NOT NULL");
+    }
+    if (isset($userTypes['email']) && strpos($userTypes['email'], 'varchar(100)') === false) {
+        db_exec("ALTER TABLE users MODIFY email VARCHAR(100) NOT NULL DEFAULT ''");
+    }
+    if (isset($userTypes['mobile']) && strpos($userTypes['mobile'], 'varchar(100)') === false) {
+        db_exec("ALTER TABLE users MODIFY mobile VARCHAR(100) NOT NULL DEFAULT ''");
+    }
+    if (isset($userTypes['referral']) && strpos($userTypes['referral'], 'varchar(100)') === false) {
+        db_exec("ALTER TABLE users MODIFY referral VARCHAR(100) NOT NULL DEFAULT ''");
+    }
+    if (isset($userTypes['telegramid']) && strpos($userTypes['telegramid'], 'varchar(100)') === false) {
+        db_exec("ALTER TABLE users MODIFY telegramid VARCHAR(100) NOT NULL DEFAULT ''");
+    }
+    if (!isset($userCols['createdate'])) {
+        db_exec("ALTER TABLE users ADD COLUMN createdate DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+    }
 } catch (Throwable $e) {
     /* best-effort migration; never break the panel on older schemas */
 }
