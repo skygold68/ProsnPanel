@@ -1,8 +1,8 @@
 # ProSn Panel | پنل مدیریت ProSn
 
-A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic monitoring per user, cron automation and a **fully compatible clone of the API** (`POST /apiV1/api.php`).
+A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic monitoring per user, cron automation and a **fully compatible clone of the ShahanPanel API** (`POST /apiV1/api.php`).
 
-پنل کامل مدیریت کاربران SSH برای اوبونتو با رابط فارسی، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون.
+پنل کامل مدیریت کاربران SSH برای اوبونتو با رابط فارسی، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با ShahanPanel**.
 
 - Panel: `http://SERVER_IP/p`
 - API: `POST http://SERVER_IP/apiV1/api.php`
