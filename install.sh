@@ -10,7 +10,7 @@ REPO="skygold68/ProsnPanel"
 BRANCH="main"
 DBNAME="prosn"
 
-red='\033[0;31m'; green='\033[0;32m'; yellow='\033[0;33m'; plain='\033[0m'
+red='\033'; green='\033'; yellow='\033'; plain='\033'
 
 info() { echo -e "${green}$1${plain}"; }
 warn() { echo -e "${yellow}$1${plain}"; }
@@ -46,13 +46,13 @@ if [ -n "$olduser" ]; then
 else
     adminusername="admin"
     echo -e "\nPlease input Panel admin user."
-    printf "Default user name is \e[33m%s\e[0m, let it blank to use this user name: " "${adminusername}"
+    printf "Default user name is \e%s\e, let it blank to use this user name: " "${adminusername}"
     read -r usernametmp
     [ -n "${usernametmp}" ] && adminusername="${usernametmp}"
 
     adminpassword="123456"
     echo -e "\nPlease input Panel admin password."
-    printf "Default password is \e[33m%s\e[0m, let it blank to use this password : " "${adminpassword}"
+    printf "Default password is \e%s\e, let it blank to use this password : " "${adminpassword}"
     read -r passwordtmp
     [ -n "${passwordtmp}" ] && adminpassword="${passwordtmp}"
 
@@ -180,6 +180,8 @@ www-data ALL=(ALL:ALL) NOPASSWD:/usr/sbin/nethogs
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/sbin/nethogs
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/mysqldump
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/qrencode
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-useradd
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-userdel
 www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart sshd
 www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart apache2
 EOF
@@ -191,6 +193,43 @@ chmod -R 775 /var/www/html/p/backup /var/www/html/p/log
 touch /var/www/html/p/banner.txt
 chown www-data:www-data /var/www/html/p/banner.txt
 
+# DB credentials must not be readable by other system users (tunnel users)
+chmod 640 /var/www/html/p/config.php
+
+# ---------- tunnel-only account helpers (root) ----------
+cat > /usr/local/bin/prosn-useradd << 'EOF'
+#!/bin/bash
+# ProSn Panel | create a tunnel-only system account (called via sudo by the panel)
+u="$1"; p="$2"
+if [ -z "$u" ] || [ -z "$p" ]; then exit 1; fi
+G=""
+getent group jailed >/dev/null 2>&1 && G="-G jailed"
+/usr/sbin/useradd -M -s /bin/sh $G "$u" >/dev/null 2>&1
+id -u "$u" >/dev/null 2>&1 || exit 2
+printf '%s:%s' "$u" "$p" | /usr/sbin/chpasswd >/dev/null 2>&1
+exit 0
+EOF
+cat > /usr/local/bin/prosn-userdel << 'EOF'
+#!/bin/bash
+# ProSn Panel | remove a system account (called via sudo by the panel)
+# kills every session FIRST - userdel fails on accounts with live
+# SSH-tunnel processes ("currently used by process N")
+u="$1"
+if [ -z "$u" ]; then exit 1; fi
+pkill -KILL -u "$u" >/dev/null 2>&1
+sleep 1
+/usr/sbin/userdel -f -r "$u" >/dev/null 2>&1
+for i in 1 2 3 4 5; do
+    id -u "$u" >/dev/null 2>&1 || exit 0
+    pkill -KILL -u "$u" >/dev/null 2>&1
+    sleep 1
+    /usr/sbin/userdel -f -r "$u" >/dev/null 2>&1
+done
+id -u "$u" >/dev/null 2>&1 && exit 3
+exit 0
+EOF
+chmod 755 /usr/local/bin/prosn-useradd /usr/local/bin/prosn-userdel
+
 # memory limit like original
 phpdir=$(php -i 2>/dev/null | grep -oP '/etc/php/\d+\.\d+/apache2/php\.ini' | head -n1)
 if [ -n "$phpdir" ] && [ -f "$phpdir" ]; then
@@ -198,12 +237,27 @@ if [ -n "$phpdir" ] && [ -f "$phpdir" ]; then
     sed -i 's/^session.gc_maxlifetime = .*/session.gc_maxlifetime = 86400/' "$phpdir"
 fi
 
-# ---------- sshd banner ----------
+# ---------- sshd banner + tunnel-only jail ----------
 info "[8/9] Configuring SSH..."
 if ! grep -q "^Banner /var/www/html/p/banner.txt" /etc/ssh/sshd_config; then
     echo "Banner /var/www/html/p/banner.txt" >> /etc/ssh/sshd_config
 fi
-systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null
+
+# tunnel users (npvtunnel etc.) must not get a shell on the server:
+# members of the "jailed" group get ForceCommand /bin/false - SSH port
+# forwarding/tunneling keeps working, command execution is impossible
+getent group jailed >/dev/null 2>&1 || groupadd jailed
+if ! grep -q "^Match group jailed" /etc/ssh/sshd_config; then
+    printf "\n# ProSn Panel: tunnel-only accounts\nMatch group jailed\n    ForceCommand /bin/false\n" >> /etc/ssh/sshd_config
+fi
+
+# migrate existing panel users into the jailed group (upgrade-safe)
+mysql -N -e "use ${DBNAME}; select username from users;" 2>/dev/null | while read -r mu; do
+    [ -z "$mu" ] && continue
+    id -u "$mu" >/dev/null 2>&1 && gpasswd -a "$mu" jailed >/dev/null 2>&1
+done
+
+sshd -t >/dev/null 2>&1 && systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null
 
 # ---------- cron ----------
 info "[9/9] Setting cronjobs..."
@@ -238,9 +292,9 @@ echo ""
 printf "Panel Link    : http://%s/p\n" "$ipv4"
 printf "API Endpoint  : http://%s/apiV1/api.php\n" "$ipv4"
 printf "User Panel    : http://%s/user/\n" "$ipv4"
-printf "UserName      : \e[31m%s\e[0m\n" "${adminusername}"
-printf "Password      : \e[31m%s\e[0m\n" "${adminpassword}"
-printf "SSH Port      : \e[31m%s\e[0m\n" "$sshport"
+printf "UserName      : \e%s\e\n" "${adminusername}"
+printf "Password      : \e%s\e\n" "${adminpassword}"
+printf "SSH Port      : \e%s\e\n" "$sshport"
 echo ""
 echo -e "Now you can use the ${green}prosn${plain}, ${green}prosncheck${plain} and ${green}listen${plain} commands in terminal."
 echo -e "API: create a token in Settings > توکن API, then POST methods to /apiV1/api.php"
