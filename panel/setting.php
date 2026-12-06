@@ -99,10 +99,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     } else {
                         $dest = $PROSN_BACKUP_DIR . '/uploaded-' . date('Y-m-d-H-i-s') . '.sql';
                         if (move_uploaded_file($_FILES['sqlfile']['tmp_name'], $dest)) {
-                            $cmd = 'mysql -u ' . escapeshellarg($DB_USER) . ' -p' . escapeshellarg($DB_PASS)
-                                 . ' ' . escapeshellarg($DB_NAME) . ' < ' . escapeshellarg($dest) . ' 2>/dev/null';
-                            shell_exec($cmd);
-                            $msg = 'پشتیبان آپلود و بازگردانی شد';
+                            /* cross-panel aware importer (handles foreign dumps safely) */
+                            require_once __DIR__ . '/import.php';
+                            $r = prosn_restore_backup_file($dest);
+                            if ($r['ok']) {
+                                $msg = 'پشتیبان آپلود و بازگردانی شد — ' . (int)$r['users'] . ' کاربر و '
+                                     . (int)$r['tokens'] . ' توکن وارد شد'
+                                     . ($r['mode'] === 'family' ? ' (ساختار نسخه دیگر تشخیص و به ProSn تبدیل شد)' : '');
+                            } else {
+                                $err = 'بازگردانی ناموفق بود' . ($r['error'] !== '' ? ': ' . $r['error'] : '');
+                            }
                         } else {
                             $err = 'ذخیره فایل آپلودی ناموفق بود';
                         }
@@ -118,10 +124,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $file = basename((string)($_POST['bfile'] ?? ''));
                 $path = $PROSN_BACKUP_DIR . '/' . $file;
                 if (is_file($path)) {
-                    $cmd = 'mysql -u ' . escapeshellarg($DB_USER) . ' -p' . escapeshellarg($DB_PASS)
-                         . ' ' . escapeshellarg($DB_NAME) . ' < ' . escapeshellarg($path) . ' 2>/dev/null';
-                    shell_exec($cmd);
-                    $msg = 'پشتیبان با موفقیت بازگردانی شد';
+                    /* cross-panel aware importer (handles foreign dumps safely) */
+                    require_once __DIR__ . '/import.php';
+                    $r = prosn_restore_backup_file($path);
+                    if ($r['ok']) {
+                        $msg = 'پشتیبان با موفقیت بازگردانی شد — ' . (int)$r['users'] . ' کاربر و '
+                             . (int)$r['tokens'] . ' توکن وارد شد'
+                             . ($r['mode'] === 'family' ? ' (ساختار نسخه دیگر تشخیص و به ProSn تبدیل شد)' : '');
+                    } else {
+                        $err = 'بازگردانی ناموفق بود' . ($r['error'] !== '' ? ': ' . $r['error'] : '');
+                    }
                 } else {
                     $err = 'فایل پشتیبان یافت نشد';
                 }
@@ -421,8 +433,11 @@ $csrf = csrf_token();
           <form method="post" class="d-inline"><input type="hidden" name="csrf" value="<?= $csrf ?>">
             <input type="hidden" name="act" value="importserver"><button class="btn btn-outline-dark"><i class="bi bi-person-down"></i> وارد کردن کاربران سرور</button></form>
         </div>
-        <form method="post" enctype="multipart/form-data" class="row g-2 align-items-end border rounded p-3 mb-4" style="max-width:640px">
+        <form method="post" enctype="multipart/form-data" class="row g-2 align-items-end border rounded p-3 mb-3" style="max-width:640px">
           <input type="hidden" name="csrf" value="<?= $csrf ?>"><input type="hidden" name="act" value="uploadrestore">
+          <div class="col-12"><div class="alert alert-secondary py-2 small mb-2">
+            <i class="bi bi-arrow-repeat"></i> فایل .sql نسخه‌های دیگر هم پشتیبانی می‌شود — ساختار دیتابیس خودکار تشخیص داده شده و کاربران، ترافیک، توکن‌های API و اطلاعات مدیر به ProSn منتقل می‌شود.
+          </div></div>
           <div class="col-12 col-md-8"><label class="form-label small">بازیابی از فایل پشتیبان آپلودی (.sql)</label>
             <input type="file" name="sqlfile" accept=".sql" class="form-control" required></div>
           <div class="col-12 col-md-4"><button class="btn btn-primary w-100"><i class="bi bi-upload"></i> آپلود و بازگردانی</button></div>
