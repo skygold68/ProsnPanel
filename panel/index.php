@@ -24,6 +24,15 @@ $status = trim((string)($_GET['status'] ?? ''));
 $users  = db_fetch_all("SELECT * FROM users ORDER BY id DESC");
 $onlineMap = online_count_map();
 
+/* most used users (top 5 by consumed traffic) */
+$topUsers = db_fetch_all("SELECT username, upload, download FROM users ORDER BY (upload + download) DESC LIMIT 5");
+
+/* daily traffic log (last 14 days) for the chart */
+$trafficRows = db_fetch_all(
+    "SELECT d, upload, download FROM trafficlog
+     WHERE d >= DATE_SUB(CURDATE(), INTERVAL 13 DAY) ORDER BY d"
+);
+
 function status_filter(array $u): string {
     return user_status($u);
 }
@@ -43,6 +52,7 @@ $serverIp = server_ip();
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>داشبورد | <?= htmlspecialchars($PANEL_TITLE) ?></title>
+<script>document.documentElement.setAttribute('data-bs-theme', localStorage.getItem('prosn-theme') || 'light');</script>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.rtl.min.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet">
@@ -58,6 +68,7 @@ $serverIp = server_ip();
     <div class="d-flex align-items-center gap-2">
       <a href="setting.php" class="btn btn-outline-light btn-sm"><i class="bi bi-gear"></i> تنظیمات</a>
       <a href="/user/" target="_blank" class="btn btn-outline-light btn-sm d-none d-md-inline-block"><i class="bi bi-person-badge"></i> پنل کاربر</a>
+      <button id="btnTheme" class="btn btn-outline-light btn-sm" title="حالت شب/روز"><i class="bi bi-moon-stars"></i></button>
       <a href="logout.php" class="btn btn-outline-danger btn-sm"><i class="bi bi-box-arrow-right"></i> خروج</a>
     </div>
   </div>
@@ -123,10 +134,41 @@ $serverIp = server_ip();
     </div>
   </div>
 
+  <!-- daily traffic chart + most used users -->
+  <div class="row g-3 mb-4">
+    <div class="col-12 col-lg-8">
+      <div class="card border-0 shadow-sm h-100"><div class="card-body">
+        <div class="text-muted small mb-2"><i class="bi bi-graph-up"></i> ترافیک روزانه کاربران (۱۴ روز اخیر)</div>
+        <canvas id="trafficChart" height="90"></canvas>
+      </div></div>
+    </div>
+    <div class="col-12 col-lg-4">
+      <div class="card border-0 shadow-sm h-100"><div class="card-body">
+        <div class="text-muted small mb-2"><i class="bi bi-trophy"></i> پر مصرف‌ترین کاربران</div>
+        <?php if (!$topUsers): ?>
+          <div class="text-muted small py-3">هنوز کاربری ثبت نشده</div>
+        <?php else: $maxUsed = max(1, max(array_map(fn ($t) => (int)$t['upload'] + (int)$t['download'], $topUsers))); ?>
+        <?php foreach ($topUsers as $t): $used = (int)$t['upload'] + (int)$t['download']; $wpct = round($used / $maxUsed * 100); ?>
+          <div class="mb-2">
+            <div class="d-flex justify-content-between small">
+              <span class="fw-bold"><?= htmlspecialchars((string)$t['username']) ?></span>
+              <span><?= number_format($used / 1024, 2) ?> GB</span>
+            </div>
+            <div class="progress" style="height:5px"><div class="progress-bar bg-info" style="width:<?= $wpct ?>%"></div></div>
+          </div>
+        <?php endforeach; ?>
+        <?php endif; ?>
+      </div></div>
+    </div>
+  </div>
+
   <!-- toolbar -->
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#modalAddUser"><i class="bi bi-plus-lg"></i> افزودن کاربر</button>
     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#modalBulk"><i class="bi bi-people-fill"></i> ساخت گروهی</button>
+    <button class="btn btn-outline-info" id="btnOnline" data-bs-toggle="modal" data-bs-target="#modalOnline"><i class="bi bi-broadcast-pin"></i> کاربران آنلاین</button>
+    <button class="btn btn-outline-secondary" id="btnExport"><i class="bi bi-file-earmark-arrow-down"></i> خروجی اکسل (CSV)</button>
+    <button class="btn btn-outline-warning" id="btnResetAll" title="بازنشانی ترافیک همه کاربران"><i class="bi bi-arrow-counterclockwise"></i> صفر کردن ترافیک همه</button>
     <form class="d-flex gap-2 ms-auto" method="get">
       <input type="search" name="q" class="form-control form-control-sm" style="width:180px" placeholder="جستجوی کاربر..." value="<?= htmlspecialchars($q) ?>">
       <select name="status" class="form-select form-select-sm" style="width:140px">
@@ -191,6 +233,7 @@ $serverIp = server_ip();
                   <i class="bi <?= $u['enable'] === 'true' ? 'bi-pause-circle' : 'bi-play-circle' ?>"></i>
                 </button>
                 <button class="btn btn-sm btn-outline-info op-reset"      title="بازنشانی ترافیک"><i class="bi bi-arrow-repeat"></i></button>
+                <button class="btn btn-sm btn-outline-secondary op-log"   title="لاگ ورود/خروج"><i class="bi bi-journal-text"></i></button>
                 <button class="btn btn-sm btn-outline-dark op-qr"         title="QR اتصال"><i class="bi bi-qr-code"></i></button>
                 <button class="btn btn-sm btn-outline-danger op-del"      title="حذف"><i class="bi bi-trash3"></i></button>
               </div>
@@ -243,12 +286,20 @@ $serverIp = server_ip();
         <div class="row g-3">
           <div class="col-6"><label class="form-label small">تعداد کاربر *</label><input name="count" type="number" min="1" max="100" value="1" class="form-control" required></div>
           <div class="col-6"><label class="form-label small">پیشوند نام کاربری *</label><input name="prefix" class="form-control" required pattern="[a-zA-Z][a-zA-Z0-9._-]{0,20}" placeholder="user"></div>
+          <div class="col-6"><label class="form-label small">شماره شروع</label><input name="startnum" type="number" min="1" value="1" class="form-control"></div>
           <div class="col-6"><label class="form-label small">حالت رمز عبور</label>
             <select name="passmode" class="form-select">
               <option value="random">تصادفی</option>
               <option value="same">مثل نام کاربری</option>
               <option value="fixed">ثابت</option>
             </select></div>
+          <div class="col-6"><label class="form-label small">نوع رمز تصادفی</label>
+            <select name="passtype" class="form-select">
+              <option value="alnum">حروف + عدد</option>
+              <option value="num">فقط عدد</option>
+              <option value="alpha">فقط حروف</option>
+            </select></div>
+          <div class="col-6"><label class="form-label small">طول رمز تصادفی</label><input name="passlen" type="number" min="4" max="32" value="8" class="form-control"></div>
           <div class="col-6"><label class="form-label small">رمز ثابت (در حالت fixed)</label><input name="fixedpass" class="form-control"></div>
           <div class="col-6"><label class="form-label small">ترافیک هر کاربر (GB، خالی=نامحدود)</label><input name="traffic_gb" type="number" min="0" step="0.1" class="form-control"></div>
           <div class="col-6"><label class="form-label small">مدت اشتراک (روز)</label><input name="days" type="number" min="0" value="30" class="form-control"></div>
@@ -320,12 +371,87 @@ $serverIp = server_ip();
   </div>
 </div>
 
+<!-- ============ Online Users Modal ============ -->
+<div class="modal fade" id="modalOnline" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header bg-info text-dark"><h6 class="modal-title"><i class="bi bi-broadcast-pin"></i> کاربران آنلاین</h6>
+        <button class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <table class="table table-sm align-middle mb-0">
+          <thead class="table-light"><tr><th>#</th><th>نام کاربری</th><th>IP</th><th>PID</th></tr></thead>
+          <tbody id="onlineBody"><tr><td colspan="4" class="text-center text-muted py-3">در حال دریافت...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ User Log Modal ============ -->
+<div class="modal fade" id="modalLog" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header"><h6 class="modal-title"><i class="bi bi-journal-text"></i> لاگ ورود/خروج <span id="logTitle"></span></h6>
+        <button class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <pre id="logBody" class="border rounded bg-body-tertiary p-2 mb-0" style="max-height:340px;overflow:auto;font-size:.75rem;direction:ltr;text-align:left">در حال دریافت...</pre>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toastBox" class="toast-container position-fixed bottom-0 start-0 p-3"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script>
 window.CSRF = <?= json_encode($csrf) ?>;
 window.SSH_LINK = <?= json_encode('ssh://') ?>;
+window.TRAFFIC_LOG = <?= json_encode(array_map(fn ($r) => [
+    'd'        => (string)$r['d'],
+    'upload'   => round((float)$r['upload'] / 1024, 2),      // GB
+    'download' => round((float)$r['download'] / 1024, 2),
+], $trafficRows)) ?>;
+
+/* ---------- dark / light mode ---------- */
+(function () {
+  const btn = document.getElementById('btnTheme');
+  const setIcon = () => {
+    btn.innerHTML = document.documentElement.getAttribute('data-bs-theme') === 'dark'
+      ? '<i class="bi bi-sun"></i>' : '<i class="bi bi-moon-stars"></i>';
+  };
+  setIcon();
+  btn.addEventListener('click', () => {
+    const next = document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-bs-theme', next);
+    localStorage.setItem('prosn-theme', next);
+    setIcon();
+  });
+})();
+
+/* ---------- daily traffic chart ---------- */
+(function () {
+  const el = document.getElementById('trafficChart');
+  if (!el || typeof Chart === 'undefined' || !window.TRAFFIC_LOG.length) {
+    if (el) el.replaceWith('داده‌ای برای نمایش نیست — بعد از فعال شدن کرون ترافیک، نمودار ساخته می‌شود.');
+    return;
+  }
+  new Chart(el, {
+    type: 'bar',
+    data: {
+      labels: window.TRAFFIC_LOG.map(r => r.d.slice(5)),
+      datasets: [
+        { label: 'دانلود (GB)', data: window.TRAFFIC_LOG.map(r => r.download), backgroundColor: 'rgba(13,110,253,.75)' },
+        { label: 'آپلود (GB)',  data: window.TRAFFIC_LOG.map(r => r.upload),   backgroundColor: 'rgba(25,135,84,.75)' },
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: true,
+      scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } },
+      plugins: { legend: { position: 'bottom' } }
+    }
+  });
+})();
 </script>
 <script src="assets/app.js"></script>
 </body>
