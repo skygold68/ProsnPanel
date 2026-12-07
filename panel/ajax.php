@@ -166,7 +166,14 @@ switch ($action) {
 
     /* ================= online users ================= */
     case 'online': {
-        json_out(['ok' => true, 'users' => online_users()]);
+        json_out([
+            'ok'    => true,
+            'users' => online_users(),
+            /* diagnostics: which OpenVPN status files the panel can see
+             * and how many live sessions each holds — helps the admin
+             * see exactly why a session is or is not visible */
+            'debug' => ovpn_status_diagnostics(),
+        ]);
     }
 
     /* ================= reset ALL users traffic ================= */
