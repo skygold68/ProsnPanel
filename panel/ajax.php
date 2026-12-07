@@ -169,10 +169,11 @@ switch ($action) {
         json_out([
             'ok'    => true,
             'users' => online_users(),
-            /* diagnostics: which OpenVPN status files the panel can see
-             * and how many live sessions each holds — helps the admin
-             * see exactly why a session is or is not visible */
-            'debug' => ovpn_status_diagnostics(),
+            /* diagnostics: live OpenVPN sessions from the status files,
+             * classified into panel usernames (matched) and foreign
+             * certificate CNs (unmatched) — the modal shows WHY a
+             * session is or is not visible in the users table */
+            'diag'  => ovpn_session_diagnostics(),
         ]);
     }
 

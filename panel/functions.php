@@ -245,73 +245,71 @@ function online_count_map(): array
 }
 
 /* ------------------------------------------------------------
- * OpenVPN online-diagnostics (shown in the online-users modal)
- * Reports WHICH status files exist on the machine, whether they
- * are readable by the panel and how many live sessions each one
- * holds — so the admin can see exactly why an OpenVPN session
- * is (or is not) visible in the panel instead of guessing.
+ * OpenVPN session diagnostics (shown in the online-users modal)
+ * Parses the SAME status files as online_users() source 3 and
+ * classifies every live session:
+ *   matched   - the common name is a panel username (unified
+ *               PAM server, per-user limits apply)
+ *   unmatched - a foreign certificate CN (self-installed OpenVPN
+ *               server, e.g. on port 443; these sessions can
+ *               never match panel users and the per-user limits
+ *               do not apply to them)
+ * Also reports which status files were found and whether the
+ * unified client.ovpn exists for download.
  * ------------------------------------------------------------ */
-function ovpn_status_diagnostics(): array
+function ovpn_session_diagnostics(): array
 {
-    /* server configs found on this machine (both layouts) */
-    $confs = [];
+    $files = [
+        '/var/log/openvpn/status.log',
+        '/var/log/openvpn/openvpn-status.log',
+        '/etc/openvpn/openvpn-status.log',
+    ];
     foreach (['/etc/openvpn/server', '/etc/openvpn'] as $ovDir) {
         $list = @scandir($ovDir);
         if (!$list) continue;
         foreach ($list as $f) {
             if ($f === '.' || $f === '..') continue;
             if (!preg_match('/\.(conf|ovpn)$/', $f)) continue;
-            $confs[] = $ovDir . '/' . $f;
-        }
-    }
-    sort($confs);
-
-    /* candidate status files: common defaults + the `status <path>`
-     * directive of every config (mirrors online_users() source 3) */
-    $files = [
-        '/var/log/openvpn/status.log',
-        '/var/log/openvpn/openvpn-status.log',
-        '/etc/openvpn/openvpn-status.log',
-    ];
-    foreach ($confs as $cf) {
-        $cfg = sx('/usr/bin/cat ' . escapeshellarg($cf));
-        if (!$cfg) continue;
-        if (preg_match('/^\s*status\s+(?:"([^"]+)"|([^\s#]+))/m', $cfg, $m)) {
-            $p = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
-            if ($p !== '' && $p[0] === '/') $files[] = $p;
+            $cfg = sx('/usr/bin/cat ' . escapeshellarg($ovDir . '/' . $f));
+            if (!$cfg) continue;
+            if (preg_match('/^\s*status\s+(?:"([^"]+)"|([^\s#]+))/m', $cfg, $m)) {
+                $p = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
+                if ($p !== '' && $p[0] === '/') $files[] = $p;
+            }
         }
     }
     $files = array_values(array_unique($files));
 
-    $out    = [];
-    $total  = 0;
-    $names  = [];
-    $readableFiles = 0;
+    $cns = [];
     foreach ($files as $fp) {
-        $exists   = @file_exists($fp);
-        $data     = sx('/usr/bin/cat ' . escapeshellarg($fp));
-        $readable = is_string($data) && trim($data) !== '';
-        $n        = 0;
-        if ($readable) {
-            $readableFiles++;
-            foreach (preg_split('/\r?\n/', $data) as $line) {
-                if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
-                $f2 = explode(',', $line);
-                if (($f2[1] ?? '') === '') continue;
-                $n++;
-                $names[] = $f2[1];
-            }
+        $data = sx('/usr/bin/cat ' . escapeshellarg($fp));
+        if (!$data) continue;
+        foreach (preg_split('/\r?\n/', $data) as $line) {
+            if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
+            $f = explode(',', $line);
+            if (($f[1] ?? '') === '') continue;
+            $cns[$f[1]] = true;
         }
-        $total += $n;
-        $out[] = ['path' => $fp, 'exists' => (bool)$exists, 'readable' => $readable, 'sessions' => $n];
     }
-    $names = array_values(array_unique($names));
+
+    $matched = $unmatched = [];
+    foreach (array_keys($cns) as $cn) {
+        $exists = function_exists('db_fetch_value')
+            ? (bool)db_fetch_value("SELECT 1 FROM users WHERE username = ?", 's', [$cn])
+            : false;
+        if ($exists) {
+            $matched[] = $cn;
+        } else {
+            $unmatched[] = $cn;
+        }
+    }
+
     return [
-        'configs'         => $confs,
-        'files'           => $out,
-        'readable_files'  => $readableFiles,
-        'sessions'        => $total,
-        'session_names'   => $names,
+        'status_files' => $files,
+        'sessions'     => count($matched) + count($unmatched),
+        'matched'      => $matched,
+        'unmatched'    => $unmatched,
+        'client_ovpn'  => is_file('/var/www/html/p/openvpn/client.ovpn'),
     ];
 }
 
