@@ -108,6 +108,10 @@ function get_system_uid(string $username): int
  * source 1: established sshd connections via lsof
  *   (works for SSH-tunnel users without PTY — `who` never shows them)
  * source 2: `who` (PTY / console sessions), merged and deduped
+ * source 3: OpenVPN unified server — /var/log/openvpn/status.log
+ *   (OpenVPN sessions are owned by the daemon, not by a system
+ *   user, so lsof/who never show them; status-version 3 lists
+ *   every live session as CLIENT_LIST,<username>,<ip:port>,...)
  * return: [ ['username' => .., 'ip' => .., 'pid' => ..], ... ]
  * ---------------------------------------------------------- */
 
@@ -181,6 +185,24 @@ function online_users(): array
             'ip'       => $ip,
             'pid'      => (string)$pid,
         ];
+    }
+
+    /* ---- source 3: OpenVPN unified server (status.log, status-version 3) ---- */
+    $ovlog = sx('/usr/bin/cat /var/log/openvpn/status.log');
+    if ($ovlog) {
+        foreach (preg_split('/\r?\n/', $ovlog) as $line) {
+            if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
+            $f = explode(',', $line);
+            if (count($f) < 4 || ($f[1] ?? '') === '') continue;
+            $username = $f[1];                          /* username-as-common-name */
+            $realaddr = $f[2];                          /* 1.2.3.4:50000 */
+            $ip       = preg_replace('/:[0-9]+$/', '', $realaddr);
+            /* one entry per live session (duplicate-cn = several devices) */
+            $key = 'ovpn|' . $username . '|' . $realaddr;
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $users[] = ['username' => $username, 'ip' => $ip, 'pid' => ''];
+        }
     }
     return $users;
 }
