@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS `setting` (
   `connectionmessage` TEXT         NULL,
   `autobackup`        VARCHAR(8)   NOT NULL DEFAULT 'off',
   `tuicport`          INT          NOT NULL DEFAULT 0,
+  `openvpnport`       INT          NOT NULL DEFAULT 0,
+  `ovpndns`           VARCHAR(64)  NOT NULL DEFAULT '',
   `antihackermax`     INT          NOT NULL DEFAULT 5,
   `antihackerlock`    INT          NOT NULL DEFAULT 10,
   `webhooksecret`     VARCHAR(64)  NOT NULL DEFAULT '',

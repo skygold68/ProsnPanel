@@ -1,0 +1,286 @@
+#!/bin/bash
+# ============================================================
+#  ProSn Panel | OpenVPN unified-config manager (root helper)
+#
+#  ONE client config for ALL users:  /var/www/html/p/openvpn/client.ovpn
+#  Each user logs in with his own panel username/password (PAM),
+#  the server's DNS is embedded in the config and also pushed.
+#  Per-user connection limit (multiuser) is enforced in real time
+#  by the client-connect hook + killusers.sh (management socket).
+#
+#  Usage:
+#    prosn-ovpn install [port] [dns]   install server + PKI + client.ovpn
+#    prosn-ovpn sync                   apply port/DNS from the panel DB
+#    prosn-ovpn rebuild                rebuild client.ovpn only
+#    prosn-ovpn remove                 uninstall completely
+# ============================================================
+
+DBNAME="prosn"
+SRV_CONF="/etc/openvpn/server/prosn.conf"
+KEY_DIR="/etc/openvpn/prosn"
+WWW_DIR="/var/www/html/p/openvpn"
+CLIENT_CONF="$WWW_DIR/client.ovpn"
+CONNECT_SH="$KEY_DIR/connect.sh"
+STATUS_LOG="/var/log/openvpn/status.log"
+VPN_NET="10.8.0.0/24"
+MGMT_PORT=7505
+
+[ "$(id -u)" = "0" ] || { echo "Please run as root"; exit 1; }
+
+q() { mysql -N "$DBNAME" -e "$1" 2>/dev/null; }
+
+db_port() { q "SELECT openvpnport FROM setting WHERE id=1;"; }
+db_dns()  { q "SELECT ovpndns FROM setting WHERE id=1;"; }
+
+detect_server_ip() {
+    local ip
+    ip=$(curl -4 -s --max-time 6 ipv4.icanhazip.com 2>/dev/null)
+    [ -z "$ip" ] && ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')
+    [ -z "$ip" ] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    printf '%s' "$ip"
+}
+
+detect_dns() {
+    local d
+    d=$(q "SELECT ovpndns FROM setting WHERE id=1;")
+    [ -z "$d" ] && d=$(awk '/^nameserver /{print $2; exit}' /run/systemd/resolve/resolv.conf 2>/dev/null)
+    [ -z "$d" ] && d=$(awk '/^nameserver /{print $2; exit}' /etc/resolv.conf 2>/dev/null)
+    case "$d" in 127.*|""|::1) d="8.8.8.8" ;; esac
+    printf '%s' "$d"
+}
+
+rebuild_client() {
+    local PORT DNS SERVER_IP
+    PORT=$(db_port); [ -z "$PORT" ] && PORT=1194
+    DNS=$(db_dns);   [ -z "$DNS" ] && DNS=$(detect_dns)
+    SERVER_IP=$(detect_server_ip)
+    mkdir -p "$WWW_DIR"
+    {
+        echo "# ProSn Panel - unified OpenVPN config (all users, login with panel username/password)"
+        echo "client"
+        echo "dev tun"
+        echo "proto udp"
+        echo "remote $SERVER_IP $PORT"
+        echo "resolv-retry infinite"
+        echo "nobind"
+        echo "persist-key"
+        echo "persist-tun"
+        echo "remote-cert-tls server"
+        echo "verify-x509-name prosn-server name"
+        echo "auth-user-pass"
+        echo "auth-nocache"
+        echo "bind"
+        echo "connect-retry-max 5"
+        echo "verb 3"
+        echo "cipher AES-256-GCM"
+        echo "data-ciphers AES-256-GCM:AES-128-GCM"
+        echo "auth SHA256"
+        echo "# server DNS"
+        echo "dhcp-option DNS $DNS"
+        echo "<ca>"
+        cat "$KEY_DIR/ca.crt"
+        echo "</ca>"
+        echo "<tls-crypt>"
+        cat "$KEY_DIR/ta.key"
+        echo "</tls-crypt>"
+    } > "$CLIENT_CONF"
+    chmod 640 "$CLIENT_CONF"
+    chown root:www-data "$CLIENT_CONF"
+}
+
+write_server_conf() {
+    local PORT="$1" DNS="$2"
+    mkdir -p /var/log/openvpn
+    cat > "$SRV_CONF" << EOF
+# ProSn Panel | unified OpenVPN server (auth-user-pass via PAM)
+port $PORT
+proto udp
+dev tun
+ca $KEY_DIR/ca.crt
+cert $KEY_DIR/server.crt
+key $KEY_DIR/server.key
+dh none
+ecdh-curve prime256v1
+tls-crypt $KEY_DIR/ta.key
+topology subnet
+server 10.8.0.0 255.255.255.0
+ifconfig-pool-persist /var/log/openvpn/ipp.txt
+# every panel user connects with the SAME unified client config
+plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so prosnvpn
+verify-client-cert none
+username-as-common-name
+duplicate-cn
+client-connect $CONNECT_SH
+push "dhcp-option DNS $DNS"
+push "register-dns"
+keepalive 10 60
+persist-key
+persist-tun
+status $STATUS_LOG 1
+status-version 3
+management 127.0.0.1 $MGMT_PORT
+script-security 2
+data-ciphers AES-256-GCM:AES-128-GCM
+auth SHA256
+EOF
+}
+
+write_connect_hook() {
+    cat > "$CONNECT_SH" << 'CEOF'
+#!/bin/bash
+# ProSn Panel | real-time per-user OpenVPN connection limit
+# runs on every client connect: denies the session when the user's
+# live sessions (status log) already reached users.multiuser
+[ -n "$common_name" ] || exit 0
+LIMIT=$(/usr/bin/mysql -N prosn -e "SELECT multiuser FROM users WHERE username='$common_name' AND enable='true';" 2>/dev/null | tr -dc '0-9')
+[ -z "$LIMIT" ] && exit 1
+[ "$LIMIT" -lt 1 ] && LIMIT=1
+CNT=$(awk -F',' -v cn="$common_name" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}' /var/log/openvpn/status.log 2>/dev/null)
+[ "${CNT:-0}" -ge "$LIMIT" ] && exit 1
+exit 0
+CEOF
+    chmod 755 "$CONNECT_SH"
+}
+
+write_pam() {
+    # only panel-managed accounts (jailed group) may authenticate;
+    # root / system services are rejected even with a valid password
+    cat > /etc/pam.d/prosnvpn << 'PAMEOF'
+# ProSn Panel | OpenVPN PAM - only "jailed" (panel-managed) accounts
+auth    requisite   pam_succeed_if.so user ingroup jailed
+@include common-auth
+account requisite  pam_succeed_if.so user ingroup jailed
+PAMEOF
+}
+
+ensure_jailed_group() {
+    if ! getent group jailed >/dev/null 2>&1; then
+        groupadd jailed
+    fi
+    # migrate existing panel users into the group (upgrade-safe)
+    q "SELECT username FROM users;" | while read -r mu; do
+        [ -z "$mu" ] && continue
+        id -u "$mu" >/dev/null 2>&1 && gpasswd -a "$mu" jailed >/dev/null 2>&1
+    done
+}
+
+apply_nat() {
+    local IFACE
+    IFACE=$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')
+    [ -z "$IFACE" ] && IFACE=eth0
+    iptables -t nat -C POSTROUTING -s "$VPN_NET" -o "$IFACE" -j MASQUERADE 2>/dev/null || \
+        iptables -t nat -A POSTROUTING -s "$VPN_NET" -o "$IFACE" -j MASQUERADE
+    iptables -C FORWARD -s "$VPN_NET" -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -s "$VPN_NET" -j ACCEPT
+    iptables -C FORWARD -d "$VPN_NET" -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d "$VPN_NET" -j ACCEPT
+    mkdir -p /etc/iptables
+    iptables-save > /etc/iptables/rules.v4 2>/dev/null
+    if ! grep -q '^net\.ipv4\.ip_forward=1' /etc/sysctl.conf 2>/dev/null; then
+        sed -i 's/^#\?net\.ipv4\.ip_forward=.*/net.ipv4.ip_forward=1/' /etc/sysctl.conf 2>/dev/null
+        grep -q '^net\.ipv4\.ip_forward=1' /etc/sysctl.conf 2>/dev/null || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
+    fi
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+}
+
+remove_nat() {
+    iptables -t nat -D POSTROUTING -s "$VPN_NET" -j MASQUERADE 2>/dev/null
+    iptables -D FORWARD -s "$VPN_NET" -j ACCEPT 2>/dev/null
+    iptables -D FORWARD -d "$VPN_NET" -j ACCEPT 2>/dev/null
+    iptables-save > /etc/iptables/rules.v4 2>/dev/null
+}
+
+cmd_install() {
+    local PORT="$1" DNS="$2"
+
+    echo "[1/6] Installing OpenVPN..."
+    apt-get update -y -qq >/dev/null 2>&1
+    apt-get install -y -qq openvpn openssl iptables >/dev/null 2>&1
+    command -v openvpn >/dev/null 2>&1 || { echo "ERROR: openvpn installation failed"; exit 1; }
+
+    [ -z "$PORT" ] && PORT=$(db_port)
+    [ -z "$PORT" ] && PORT=1194
+    case "$PORT" in ''|*[!0-9]*) PORT=1194 ;; esac
+    [ -z "$DNS" ] && DNS=$(detect_dns)
+
+    echo "[2/6] Generating PKI..."
+    mkdir -p "$KEY_DIR" "$WWW_DIR"
+    if [ ! -f "$KEY_DIR/ca.crt" ]; then
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+            -keyout "$KEY_DIR/ca.key" -out "$KEY_DIR/ca.crt" \
+            -subj "/CN=ProSn-OpenVPN-CA" >/dev/null 2>&1
+        openssl req -newkey rsa:2048 -nodes \
+            -keyout "$KEY_DIR/server.key" -out "$KEY_DIR/server.csr" \
+            -subj "/CN=prosn-server" >/dev/null 2>&1
+        openssl x509 -req -in "$KEY_DIR/server.csr" \
+            -CA "$KEY_DIR/ca.crt" -CAkey "$KEY_DIR/ca.key" -CAcreateserial \
+            -days 3650 -out "$KEY_DIR/server.crt" >/dev/null 2>&1
+        openvpn --genkey secret "$KEY_DIR/ta.key" >/dev/null 2>&1
+    fi
+    [ -f "$KEY_DIR/ca.crt" ] && [ -f "$KEY_DIR/server.crt" ] && [ -f "$KEY_DIR/ta.key" ] \
+        || { echo "ERROR: PKI generation failed"; exit 1; }
+    chmod 600 "$KEY_DIR"/*.key "$KEY_DIR/ca.key" 2>/dev/null
+    chmod 644 "$KEY_DIR/ca.crt" "$KEY_DIR/server.crt"
+
+    echo "[3/6] Writing server config (port $PORT, DNS $DNS)..."
+    ensure_jailed_group
+    write_pam
+    write_connect_hook
+    write_server_conf "$PORT" "$DNS"
+
+    echo "[4/6] Enabling NAT / IP forwarding..."
+    apply_nat
+
+    echo "[5/6] Starting openvpn-server@prosn..."
+    systemctl daemon-reload 2>/dev/null
+    systemctl enable openvpn-server@prosn >/dev/null 2>&1
+    systemctl restart openvpn-server@prosn
+
+    echo "[6/6] Building unified client config..."
+    mysql "$DBNAME" -e "UPDATE setting SET openvpnport=$PORT, ovpndns='$DNS' WHERE id=1;" 2>/dev/null
+    rebuild_client
+
+    sleep 2
+    if systemctl is-active --quiet openvpn-server@prosn; then
+        echo ""
+        echo "OpenVPN installed successfully!"
+        echo "  Port        : $PORT/udp"
+        echo "  DNS pushed  : $DNS"
+        echo "  Client conf : $CLIENT_CONF"
+        echo "  Login       : each user = panel username/password (single config for all)"
+        echo "  Panel       : download via the 'OpenVPN Config' button or /p/ovpn.php"
+        echo "  Limit       : per-user connection limit is enforced automatically"
+    else
+        echo "WARNING: service did not start - check: journalctl -u openvpn-server@prosn"
+    fi
+}
+
+cmd_sync() {
+    [ -f "$SRV_CONF" ] || { echo "OpenVPN is not installed (run: prosn-ovpn install)"; exit 1; }
+    local PORT DNS
+    PORT=$(db_port); [ -z "$PORT" ] && PORT=1194
+    DNS=$(db_dns);   [ -z "$DNS" ] && DNS=$(detect_dns)
+    sed -i "s/^port .*/port $PORT/" "$SRV_CONF"
+    sed -i '/^push "dhcp-option DNS/d' "$SRV_CONF"
+    sed -i '/^push "register-dns/d'   "$SRV_CONF"
+    printf 'push "dhcp-option DNS %s"\npush "register-dns"\n' "$DNS" >> "$SRV_CONF"
+    systemctl restart openvpn-server@prosn 2>/dev/null
+    rebuild_client
+    echo "OpenVPN synced: port=$PORT dns=$DNS"
+}
+
+cmd_remove() {
+    systemctl stop openvpn-server@prosn 2>/dev/null
+    systemctl disable openvpn-server@prosn 2>/dev/null
+    rm -f "$SRV_CONF" /etc/pam.d/prosnvpn
+    rm -rf "$KEY_DIR" "$WWW_DIR" /var/log/openvpn
+    mysql "$DBNAME" -e "UPDATE setting SET openvpnport=0 WHERE id=1;" 2>/dev/null
+    remove_nat
+    echo "OpenVPN removed completely."
+}
+
+case "${1:-}" in
+    install) shift; cmd_install "$@" ;;
+    sync)    cmd_sync ;;
+    rebuild) rebuild_client && echo "client.ovpn rebuilt" ;;
+    remove)  cmd_remove ;;
+    *) echo "Usage: prosn-ovpn install [port] [dns] | sync | rebuild | remove"; exit 1 ;;
+esac

@@ -142,6 +142,8 @@ try {
     if (!in_array('antihackermax', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN antihackermax INT NOT NULL DEFAULT 5");
     if (!in_array('antihackerlock', $prosnCols, true)) db_exec("ALTER TABLE setting ADD COLUMN antihackerlock INT NOT NULL DEFAULT 10");
     if (!in_array('webhooksecret', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN webhooksecret VARCHAR(64) NOT NULL DEFAULT ''");
+    if (!in_array('openvpnport', $prosnCols, true))    db_exec("ALTER TABLE setting ADD COLUMN openvpnport INT NOT NULL DEFAULT 0");
+    if (!in_array('ovpndns', $prosnCols, true))        db_exec("ALTER TABLE setting ADD COLUMN ovpndns VARCHAR(64) NOT NULL DEFAULT ''");
 
     /* users table compatibility widening (idempotent) */
     $userCols = array_column(db_fetch_all("SHOW COLUMNS FROM users"), 'Field', 'Field');
