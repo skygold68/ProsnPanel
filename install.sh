@@ -117,7 +117,8 @@ cp -r "${SRC}/user/."  /var/www/html/user/
 cp "${SRC}/api/api.php" /var/www/html/apiV1/api.php
 cp "${SRC}/bin/prosn"   /usr/local/bin/prosn
 cp "${SRC}/bin/prosncheck" /usr/local/bin/prosncheck
-chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
+cp "${SRC}/bin/prosn-ovpn" /usr/local/bin/prosn-ovpn
+chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
 
 # panel version file (read by prosn / prosncheck)
 cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "1.2" > /var/www/html/p/versionp.txt
@@ -182,6 +183,7 @@ www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/mysqldump
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/qrencode
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-useradd
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-userdel
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-ovpn
 www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart sshd
 www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart apache2
 EOF

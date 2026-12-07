@@ -40,6 +40,7 @@ linuxversion=$(lsb_release -sd 2>/dev/null || echo "Unknown")
 REPO="skygold68/ProsnPanel"
 BRANCH="main"
 INSTALLER="https://raw.githubusercontent.com/${REPO}/${BRANCH}/install.sh"
+RAW="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 OSS="https://raw.githubusercontent.com/HamedAp/Ssh-User-management/main"
 
 uninstall_prosn() {
@@ -93,12 +94,29 @@ reset_admin_credentials() {
 }
 
 uninstall_openvpn() {
-    systemctl stop ovpmd
-    apt remove ovpm -y
-    rm -fr /var/db/ovpm
-    rm -fr /var/www/html/p/open
-    clear
-    echo "OpenVpn uninstall successfully!"
+    ovpn_helper
+    /usr/local/bin/prosn-ovpn remove
+}
+
+# ensure the root helper exists (installs older than v1.4 fetch it on demand)
+ovpn_helper() {
+    if [ ! -x /usr/local/bin/prosn-ovpn ]; then
+        echo -e "${YELLOW}Fetching prosn-ovpn helper...${ENDCOLOR}"
+        curl -fLs "${RAW}/bin/prosn-ovpn" -o /usr/local/bin/prosn-ovpn || {
+            echo -e "${RED}Download failed${ENDCOLOR}"; return 1
+        }
+        chmod 755 /usr/local/bin/prosn-ovpn
+    fi
+}
+
+install_openvpn() {
+    ovpn_helper || return
+    echo -e "${YELLOW}Unified config: ALL users connect with the SAME .ovpn file${ENDCOLOR}"
+    echo -e "${YELLOW}(login = panel username/password, server DNS is included)${ENDCOLOR}"
+    read -rp "OpenVPN port [1194]: " ovpnport
+    ovpnport=${ovpnport:-1194}
+    read -rp "DNS to push (blank = server DNS): " ovpndns
+    /usr/local/bin/prosn-ovpn install "$ovpnport" "$ovpndns"
 }
 
 uninstall_tuic() {
@@ -226,7 +244,7 @@ echo -e "  ${GREEN}7${ENDCOLOR}) Backup Users               ${GREEN}8${ENDCOLOR}
 echo -e "  ${RED}9${ENDCOLOR}) Reset Admin User & Password"
 echo -e "\n${YELLOW}─── Install Options ─────────────────────────────${ENDCOLOR}"
 echo -e "  ${GREEN}10${ENDCOLOR}) Install Cisco Anyconnect   ${GREEN}11${ENDCOLOR}) Install DropBear"
-echo -e "  ${GREEN}12${ENDCOLOR}) Install TUIC               ${GREEN}13${ENDCOLOR}) Install OpenVPN"
+echo -e "  ${GREEN}12${ENDCOLOR}) Install TUIC               ${GREEN}13${ENDCOLOR}) Install OpenVPN (unified config)"
 echo -e "  ${GREEN}14${ENDCOLOR}) Install Fake Website       ${GREEN}15${ENDCOLOR}) Install BBR"
 echo -e "  ${GREEN}16${ENDCOLOR}) Install Shadowsocks        ${GREEN}17${ENDCOLOR}) Install WireGuard"
 echo -e "  ${GREEN}18${ENDCOLOR}) Install Singbox            ${GREEN}19${ENDCOLOR}) Install SSH-TLS"
@@ -263,7 +281,7 @@ case $n in
   10) bash <(curl -Ls https://raw.githubusercontent.com/HamedAp/Ocserv-Ubuntu/main/c.sh) ;;
   11) bash <(curl -Ls "${OSS}/drop.sh") ;;
   12) bash <(curl -Ls "${OSS}/t.sh") ;;
-  13) bash <(curl -Ls "${OSS}/open.sh") ;;
+  13) install_openvpn ;;
   14) bash <(curl -Ls "${OSS}/fakewebsite.sh") ;;
   15) bash <(curl -Ls "${OSS}/bbr.sh") ;;
   16) dl_shc shadow.sh.x ;;
