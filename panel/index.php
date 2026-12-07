@@ -168,6 +168,7 @@ $serverIp = server_ip();
     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#modalBulk"><i class="bi bi-people-fill"></i> ساخت گروهی</button>
     <button class="btn btn-outline-info" id="btnOnline" data-bs-toggle="modal" data-bs-target="#modalOnline"><i class="bi bi-broadcast-pin"></i> کاربران آنلاین</button>
     <button class="btn btn-outline-secondary" id="btnExport"><i class="bi bi-file-earmark-arrow-down"></i> خروجی اکسل (CSV)</button>
+    <a href="ovpn.php" class="btn btn-outline-success" title="کانفیگ واحد OpenVPN - همه کاربران با همین فایل وصل می‌شوند"><i class="bi bi-shield-lock"></i> کانفیگ OpenVPN</a>
     <button class="btn btn-outline-warning" id="btnResetAll" title="بازنشانی ترافیک همه کاربران"><i class="bi bi-arrow-counterclockwise"></i> صفر کردن ترافیک همه</button>
     <form class="d-flex gap-2 ms-auto" method="get">
       <input type="search" name="q" class="form-control form-control-sm" style="width:180px" placeholder="جستجوی کاربر..." value="<?= htmlspecialchars($q) ?>">
@@ -188,31 +189,59 @@ $serverIp = server_ip();
         <thead class="table-light">
           <tr>
             <th>#</th><th>نام کاربری</th><th>رمز عبور</th><th>موبایل / ایمیل</th>
-            <th>شروع</th><th>پایان</th><th style="min-width:160px">ترافیک</th>
+            <th>زمان باقی‌مانده</th><th style="min-width:160px">ترافیک</th>
             <th>آنلاین</th><th>وضعیت</th><th>عملیات</th>
           </tr>
         </thead>
         <tbody>
         <?php if (!$users): ?>
-          <tr><td colspan="10" class="text-center text-muted py-5">هیچ کاربری یافت نشد — از دکمه «افزودن کاربر» اولین کاربر را بسازید</td></tr>
+          <tr><td colspan="9" class="text-center text-muted py-5">هیچ کاربری یافت نشد — از دکمه «افزودن کاربر» اولین کاربر را بسازید</td></tr>
         <?php endif; ?>
         <?php foreach ($users as $u):
           $statusTxt = status_filter($u);
-          $badge = $statusTxt === 'Active' ? 'success' : ($statusTxt === 'Expired' ? 'warning text-dark' : 'secondary');
+          $badge = $statusTxt === 'Active' ? 'success' : ($statusTxt === 'Expired' ? 'danger' : 'secondary');
+          $rowCls = $statusTxt === 'Active' ? 'row-active' : ($statusTxt === 'Expired' ? 'row-expired' : '');
+          $userCls = $statusTxt === 'Active' ? 'text-success' : ($statusTxt === 'Expired' ? 'text-danger' : '');
           $usedMB = (int)$u['upload'] + (int)$u['download'];
           $limitMB = (int)$u['traffic'];
           $pct = $limitMB > 0 ? min(100, round($usedMB / $limitMB * 100)) : 0;
           $onlineNow = (int)($onlineMap[$u['username']] ?? 0);
           $multi = (int)$u['multiuser'];
           $overOnline = $onlineNow > $multi;
+
+          /* remaining time instead of raw dates: days + hours, negative (red) when expired */
+          $fd = (string)($u['finishdate'] ?? '');
+          if ($fd === '2100-01-01') {
+              $remTxt = 'شروع نشده (اولین اتصال)';
+              $remCls = '';
+              $remTitle = 'finishdate: 2100-01-01 — از اولین اتصال محاسبه می‌شود';
+          } elseif ($fd === '' || $fd === null) {
+              $remTxt = 'بدون انقضا';
+              $remCls = 'text-success';
+              $remTitle = 'تاریخ پایانی تعیین نشده است';
+          } else {
+              $diff = (int)strtotime($fd . ' 23:59:59') - time();
+              if ($diff >= 0) {
+                  $d = intdiv($diff, 86400);
+                  $h = intdiv($diff % 86400, 3600);
+                  $remTxt = $d . ' روز و ' . $h . ' ساعت';
+                  $remCls = 'text-success fw-bold';
+              } else {
+                  $a = abs($diff);
+                  $d = intdiv($a, 86400);
+                  $h = intdiv($a % 86400, 3600);
+                  $remTxt = '-' . $d . ' روز و -' . $h . ' ساعت';
+                  $remCls = 'text-danger fw-bold';
+              }
+              $remTitle = 'تاریخ پایان: ' . $fd;
+          }
         ?>
-          <tr data-username="<?= htmlspecialchars($u['username']) ?>">
+          <tr class="<?= $rowCls ?>" data-username="<?= htmlspecialchars($u['username']) ?>">
             <td><?= (int)$u['id'] ?></td>
-            <td class="fw-bold"><?= htmlspecialchars($u['username']) ?></td>
+            <td class="fw-bold username-cell <?= $userCls ?>"><?= htmlspecialchars($u['username']) ?></td>
             <td><code class="user-pass" data-pass="<?= htmlspecialchars($u['password']) ?>">••••••</code></td>
             <td class="small"><?= htmlspecialchars($u['mobile']) ?><br><span class="text-muted"><?= htmlspecialchars($u['email']) ?></span><br><span class="badge bg-light text-dark border">معرف: <?= htmlspecialchars((string)($u['referral'] ?? '') ?: '—') ?></span></td>
-            <td class="small"><?= htmlspecialchars((string)($u['startdate'] ?? '—')) ?></td>
-            <td class="small"><?= htmlspecialchars((string)($u['finishdate'] ?? '—')) ?></td>
+            <td class="small rem-cell <?= $remCls ?>" title="<?= htmlspecialchars($remTitle) ?>"><?= htmlspecialchars($remTxt) ?></td>
             <td>
               <div class="small mb-1">
                 <?= number_format($usedMB / 1024, 2) ?> GB

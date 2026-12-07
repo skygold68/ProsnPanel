@@ -11,6 +11,15 @@ body {
 .users-table .op-buttons .btn { padding: .25rem .45rem; font-size: .85rem; }
 .user-pass { cursor: pointer; font-size: .85rem; }
 
+/* green rows = users with credit, red rows = expired users */
+.users-table tr.row-active  td { background: rgba(25, 135, 84, .05); }
+.users-table tr.row-expired td { background: rgba(220, 53, 69, .07); }
+.users-table tr.row-active  td.username-cell,
+.users-table tr.row-active  td.rem-cell { color: var(--bs-success); }
+.users-table tr.row-expired td.username-cell,
+.users-table tr.row-expired td.rem-cell { color: var(--bs-danger); }
+.users-table td.rem-cell { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
 code { direction: ltr; display: inline-block; }
 
 .nav-pills .nav-link { color: #495057; border-radius: .75rem; }

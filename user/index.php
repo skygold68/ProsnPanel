@@ -21,7 +21,8 @@ $ip = server_ip();
 $sshLink = 'ssh://' . $username . '@' . $ip . ':' . $sshPort;
 
 $statusTxt = user_status($user);
-$statusBadge = $statusTxt === 'Active' ? 'success' : ($statusTxt === 'Expired' ? 'warning text-dark' : 'danger');
+$statusBadge = $statusTxt === 'Active' ? 'success' : ($statusTxt === 'Expired' ? 'danger' : 'secondary');
+$userCls = $statusTxt === 'Active' ? 'text-success' : ($statusTxt === 'Expired' ? 'text-danger' : '');
 
 $usedMB  = (int)$user['upload'] + (int)$user['download'];
 $limitMB = (int)$user['traffic'];
@@ -36,10 +37,31 @@ $qrData = null;
 $qrOut = shell_exec('qrencode -t PNG -s 6 -o - ' . escapeshellarg($sshLink) . ' 2>/dev/null');
 if ($qrOut) $qrData = 'data:image/png;base64,' . base64_encode($qrOut);
 
-$daysLeft = null;
-if ($user['finishdate'] && $user['finishdate'] !== '2100-01-01') {
-    $daysLeft = (int)floor((strtotime((string)$user['finishdate']) - strtotime(today())) / 86400);
+/* remaining time: days + hours (negative + red when expired) */
+$remTxt = '—'; $remCls = '';
+$fd = (string)($user['finishdate'] ?? '');
+if ($fd === '2100-01-01') {
+    $remTxt = 'شروع نشده (اولین اتصال)';
+} elseif ($fd === '' || $fd === null) {
+    $remTxt = 'بدون انقضا';
+    $remCls = 'text-success';
+} else {
+    $diff = (int)strtotime($fd . ' 23:59:59') - time();
+    if ($diff >= 0) {
+        $d = intdiv($diff, 86400);
+        $h = intdiv($diff % 86400, 3600);
+        $remTxt = $d . ' روز و ' . $h . ' ساعت باقی مانده';
+        $remCls = 'text-success fw-bold';
+    } else {
+        $a = abs($diff);
+        $d = intdiv($a, 86400);
+        $h = intdiv($a % 86400, 3600);
+        $remTxt = '-' . $d . ' روز و -' . $h . ' ساعت';
+        $remCls = 'text-danger fw-bold';
+    }
 }
+
+$ovpnReady = (int)($s['openvpnport'] ?? 0) > 0 && is_file('/var/www/html/p/openvpn/client.ovpn');
 ?>
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
@@ -65,7 +87,7 @@ if ($user['finishdate'] && $user['finishdate'] !== '2100-01-01') {
 
 <div class="container py-4" style="max-width:820px">
   <div class="d-flex align-items-center justify-content-between mb-3">
-    <h4 class="fw-bold mb-0"><i class="bi bi-person-badge me-2"></i><?= htmlspecialchars($username) ?></h4>
+    <h4 class="fw-bold mb-0 <?= $userCls ?>"><i class="bi bi-person-badge me-2"></i><?= htmlspecialchars($username) ?></h4>
     <span class="badge bg-<?= $statusBadge ?> fs-6"><?= $statusTxt === 'Active' ? 'فعال' : ($statusTxt === 'Expired' ? 'منقضی' : 'غیرفعال') ?></span>
   </div>
 
@@ -93,18 +115,22 @@ if ($user['finishdate'] && $user['finishdate'] !== '2100-01-01') {
 
   <div class="card border-0 shadow-sm mb-3">
     <ul class="list-group list-group-flush">
-      <li class="list-group-item d-flex justify-content-between"><span class="text-muted">تاریخ شروع</span><span><?= htmlspecialchars((string)($user['startdate'] ?? '—')) ?></span></li>
-      <li class="list-group-item d-flex justify-content-between"><span class="text-muted">تاریخ پایان</span>
-        <span><?= htmlspecialchars((string)($user['finishdate'] ?? '—')) ?>
-        <?php if ($daysLeft !== null): ?>
-          <small class="text-muted">(<?= $daysLeft >= 0 ? $daysLeft . ' روز مانده' : 'منقضی' ?>)</small>
-        <?php endif; ?>
-        </span></li>
+      <li class="list-group-item d-flex justify-content-between"><span class="text-muted">زمان باقی‌مانده</span><span class="<?= $remCls ?>"><?= htmlspecialchars($remTxt) ?></span></li>
       <li class="list-group-item d-flex justify-content-between"><span class="text-muted">سرور</span><span><code><?= htmlspecialchars($ip) ?></code></span></li>
       <li class="list-group-item d-flex justify-content-between"><span class="text-muted">پورت</span><span><code><?= $sshPort ?></code></span></li>
       <li class="list-group-item d-flex justify-content-between"><span class="text-muted">لینک اتصال</span><span><code><?= htmlspecialchars($sshLink) ?></code></span></li>
     </ul>
   </div>
+
+  <?php if ($ovpnReady): ?>
+  <div class="card border-0 shadow-sm text-center mb-3">
+    <div class="card-body">
+      <h6 class="fw-bold mb-2"><i class="bi bi-shield-lock"></i> اتصال OpenVPN</h6>
+      <p class="small text-muted mb-3">همه کاربران با یک فایل کانفیگ مشترک وصل می‌شوند؛ فقط نام کاربری و رمز پنل خود را وارد کنید. DNS سرور داخل کانفیگ تنظیم شده است.</p>
+      <a href="/p/ovpn.php" class="btn btn-success"><i class="bi bi-download"></i> دانلود کانفیگ OpenVPN</a>
+    </div>
+  </div>
+  <?php endif; ?>
 
   <?php if ($qrData): ?>
   <div class="card border-0 shadow-sm text-center">
