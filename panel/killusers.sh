@@ -97,6 +97,7 @@ fi
 #    they are cut through the management socket:
 #      4a. sessions of disabled/expired/over-traffic users
 #      4b. sessions above the user's multiuser limit
+#      4c. ghost sessions of users deleted from the panel
 # ------------------------------------------------------------
 OVPN_ST="/var/log/openvpn/status.log"
 OVPN_MGMT=7505
@@ -127,6 +128,16 @@ if [ -f "$OVPN_ST" ] && command -v openvpn >/dev/null 2>&1; then
                     [ -n "$addr" ] && ovpn_kill "$addr"
                 done
         fi
+    done
+    # 4c. ghost sessions: OpenVPN sessions of users that no longer exist
+    #     in the panel DB (deleted while connected).  The tunnel client
+    #     kept the session alive — kill every session whose common name
+    #     has no matching (valid) user row.
+    awk -F',' '$1=="CLIENT_LIST" && $2 != "" {print $2}' "$OVPN_ST" 2>/dev/null | sort -u | \
+    while read -r gu; do
+        [ -z "$gu" ] && continue
+        inDB="$($MYSQL -e "SELECT 1 FROM users WHERE username = '$gu' AND enable = 'true' LIMIT 1;" 2>/dev/null)"
+        [ -z "$inDB" ] && ovpn_kill "$gu"
     done
 fi
 

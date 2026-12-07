@@ -287,7 +287,7 @@ switch ($method) {
             'wireguard'       => '',
             'sshnapsternetv'  => prosn_sshnapsternetv($user, $host, $port),
             'sshnetmod'       => 'ssh://' . $user['username'] . ':' . $user['password'] . '@' . $host . ':' . $port . '#' . $user['username'],
-            'shahanak'        => 'server=shk' . abs(crc32(server_ip())) . '&username=' . $user['username'] . '&password=' . $user['password'],
+            'prosnak'         => 'server=shk' . abs(crc32(server_ip())) . '&username=' . $user['username'] . '&password=' . $user['password'],
         ];
         respond($data, 200, 'user info retuned');
     }
