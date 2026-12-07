@@ -36,7 +36,7 @@ $dayUpMB = 0.0;   // total added traffic this run -> daily log
 $dayDownMB = 0.0;
 
 foreach ($lines as $line) {
-    $f = explode("\\t", trim($line));
+    $f = explode("\t", trim($line));
     if (count($f) < 3) continue;
     [$username, $sentKB, $recvKB] = $f;
     if ($username === '' || $username === 'root') continue;
@@ -87,7 +87,7 @@ if (is_file(OVPN_TRAFFIC_LOG)) {
         fclose($fp);
 
         foreach ($ovpnLines as $l) {
-            $f = preg_split('/\\s+/', $l);
+            $f = preg_split('/\s+/', $l);
             if (count($f) < 3) continue;
             [$uname, $rxB, $txB] = $f;
             if ($uname === '' || $uname === 'root' || $uname === 'UNDEF' || $uname === 'openvpn') continue;
