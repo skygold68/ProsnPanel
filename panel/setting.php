@@ -35,8 +35,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $udp  = (int)($_POST['udpport'] ?? 7300);
                 $dropbear = (int)($_POST['dropbearport'] ?? 0);
                 $tuic = (int)($_POST['tuicport'] ?? 0);
-                if ($ssh > 0 && $ssh < 65536 && $udp > 0 && $udp < 65536 && $dropbear >= 0 && $dropbear < 65536 && $tuic >= 0 && $tuic < 65536) {
-                    db_exec("UPDATE setting SET sshport = ?, udpport = ?, dropbearport = ?, tuicport = ? WHERE id = 1", 'iiii', [$ssh, $udp, $dropbear, $tuic]);
+                $ovpn = (int)($_POST['openvpnport'] ?? 0);
+                $ovpndns = trim((string)($_POST['ovpndns'] ?? ''));
+                if ($ssh > 0 && $ssh < 65536 && $udp > 0 && $udp < 65536 && $dropbear >= 0 && $dropbear < 65536 && $tuic >= 0 && $tuic < 65536 && $ovpn >= 0 && $ovpn < 65536
+                    && ($ovpndns === '' || preg_match('/^[a-zA-Z0-9.\-:]+$/', $ovpndns))) {
+                    db_exec("UPDATE setting SET sshport = ?, udpport = ?, dropbearport = ?, tuicport = ?, openvpnport = ? WHERE id = 1", 'iiiii', [$ssh, $udp, $dropbear, $tuic, $ovpn]);
+                    db_exec("UPDATE setting SET ovpndns = ? WHERE id = 1", 's', [$ovpndns]);
                     /* update sshd_config via sudo sed (www-data can't write the file directly) */
                     sx('/usr/bin/sed -i "s/^Port [0-9]\\+/Port ' . $ssh . '/" /etc/ssh/sshd_config');
                     $portCount = (int)trim((string)shell_exec('grep -c "^Port" /etc/ssh/sshd_config 2>/dev/null'));
@@ -52,6 +56,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $msg = 'پورت‌ها تغییر کرد (SSH و DropBear ری‌استارت شدند)';
                     } else {
                         $msg = 'پورت‌ها تغییر کرد و سرویس SSH ری‌استارت شد';
+                    }
+                    /* OpenVPN: apply the new port/DNS to the live server + rebuild client.ovpn */
+                    if ($ovpn > 0 && is_file('/etc/openvpn/server/prosn.conf') && is_file('/usr/local/bin/prosn-ovpn')) {
+                        sx('/usr/local/bin/prosn-ovpn sync');
+                        $msg .= ' و کانفیگ OpenVPN به‌روزرسانی شد';
+                    } else if ($ovpn === 0 && is_file('/usr/local/bin/prosn-ovpn')) {
+                        sx('/usr/local/bin/prosn-ovpn rebuild');
                     }
                 } else {
                     $err = 'پورت نامعتبر است';
@@ -383,6 +394,10 @@ $csrf = csrf_token();
             <input name="dropbearport" type="number" class="form-control" min="0" max="65535" value="<?= (int)($s['dropbearport'] ?? 0) ?>"></div>
           <div class="col-12 col-md-6"><label class="form-label small">پورت TUIC (۰ = غیرفعال)</label>
             <input name="tuicport" type="number" class="form-control" min="0" max="65535" value="<?= (int)($s['tuicport'] ?? 0) ?>"></div>
+          <div class="col-12 col-md-6"><label class="form-label small">پورت OpenVPN (۰ = غیرفعال)</label>
+            <input name="openvpnport" type="number" class="form-control" min="0" max="65535" value="<?= (int)($s['openvpnport'] ?? 0) ?>"></div>
+          <div class="col-12 col-md-6"><label class="form-label small">DNS کانفیگ OpenVPN (خالی = DNS سرور)</label>
+            <input name="ovpndns" type="text" class="form-control" dir="ltr" placeholder="178.22.122.100" value="<?= htmlspecialchars((string)($s['ovpndns'] ?? '')) ?>"></div>
           <div class="col-12"><button class="btn btn-primary"><i class="bi bi-arrow-repeat"></i> ذخیره و ری‌استارت SSH</button></div>
         </form>
       </div>
