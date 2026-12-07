@@ -187,21 +187,48 @@ function online_users(): array
         ];
     }
 
-    /* ---- source 3: OpenVPN unified server (status.log, status-version 3) ---- */
-    $ovlog = sx('/usr/bin/cat /var/log/openvpn/status.log');
-    if ($ovlog) {
-        foreach (preg_split('/\r?\n/', $ovlog) as $line) {
-            if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
-            $f = explode(',', $line);
-            if (count($f) < 4 || ($f[1] ?? '') === '') continue;
-            $username = $f[1];                          /* username-as-common-name */
-            $realaddr = $f[2];                          /* 1.2.3.4:50000 */
-            $ip       = preg_replace('/:[0-9]+$/', '', $realaddr);
-            /* one entry per live session (duplicate-cn = several devices) */
-            $key = 'ovpn|' . $username . '|' . $realaddr;
-            if (isset($seen[$key])) continue;
-            $seen[$key] = true;
-            $users[] = ['username' => $username, 'ip' => $ip, 'pid' => ''];
+    /* ---- source 3: OpenVPN (ANY server, unified or self-installed) ----
+     * Candidate status files: the unified ProSn server log, the common
+     * defaults, plus the `status <path>` directive parsed out of every
+     * OpenVPN server config found on this machine.  This way OpenVPN
+     * sessions are visible in the panel even when the OpenVPN server
+     * was installed outside the panel (e.g. a manual setup on port 443). */
+    $stFiles = [
+        '/var/log/openvpn/status.log',
+        '/var/log/openvpn/openvpn-status.log',
+        '/etc/openvpn/openvpn-status.log',
+    ];
+    foreach (['/etc/openvpn/server', '/etc/openvpn'] as $ovDir) {
+        $list = @scandir($ovDir);
+        if (!$list) continue;
+        foreach ($list as $f) {
+            if ($f === '.' || $f === '..') continue;
+            if (!preg_match('/\.(conf|ovpn)$/', $f)) continue;
+            $cfg = sx('/usr/bin/cat ' . escapeshellarg($ovDir . '/' . $f));
+            if (!$cfg) continue;
+            if (preg_match('/^\s*status\s+(?:"([^"]+)"|([^\s#]+))/m', $cfg, $m)) {
+                $p = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
+                if ($p !== '' && $p[0] === '/') $stFiles[] = $p;
+            }
+        }
+    }
+    $stFiles = array_values(array_unique($stFiles));
+    if ($stFiles) {
+        $ovlog = sx('/usr/bin/cat ' . implode(' ', array_map('escapeshellarg', $stFiles)));
+        if ($ovlog) {
+            foreach (preg_split('/\r?\n/', $ovlog) as $line) {
+                if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
+                $f = explode(',', $line);
+                if (count($f) < 4 || ($f[1] ?? '') === '') continue;
+                $username = $f[1];                          /* username-as-common-name */
+                $realaddr = $f[2];                          /* 1.2.3.4:50000 */
+                $ip       = preg_replace('/:[0-9]+$/', '', $realaddr);
+                /* one entry per live session (duplicate-cn = several devices) */
+                $key = 'ovpn|' . $username . '|' . $realaddr;
+                if (isset($seen[$key])) continue;
+                $seen[$key] = true;
+                $users[] = ['username' => $username, 'ip' => $ip, 'pid' => ''];
+            }
         }
     }
     return $users;
