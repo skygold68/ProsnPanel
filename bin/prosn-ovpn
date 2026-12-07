@@ -21,7 +21,9 @@ KEY_DIR="/etc/openvpn/prosn"
 WWW_DIR="/var/www/html/p/openvpn"
 CLIENT_CONF="$WWW_DIR/client.ovpn"
 CONNECT_SH="$KEY_DIR/connect.sh"
+DISCONNECT_SH="$KEY_DIR/disconnect.sh"
 STATUS_LOG="/var/log/openvpn/status.log"
+TRAFFIC_LOG="/var/log/openvpn/traffic.log"
 VPN_NET="10.8.0.0/24"
 MGMT_PORT=7505
 
@@ -117,6 +119,7 @@ verify-client-cert none
 username-as-common-name
 duplicate-cn
 client-connect $CONNECT_SH
+client-disconnect $DISCONNECT_SH
 push "dhcp-option DNS $DNS"
 push "register-dns"
 keepalive 10 60
@@ -152,6 +155,24 @@ fi
 exit 0
 CEOF
     chmod 755 "$CONNECT_SH"
+}
+
+write_disconnect_hook() {
+    cat > "$DISCONNECT_SH" << 'CEOF'
+#!/bin/bash
+# ProSn Panel | per-user OpenVPN traffic accounting (client-disconnect)
+# OpenVPN passes bytes_received / bytes_sent of the finished session
+# as environment variables; one line per session goes to traffic.log
+# and posttraffic.php (root cron) adds the MB to the user's counters.
+[ -n "$common_name" ] || exit 0
+RX=${bytes_received:-0}
+TX=${bytes_sent:-0}
+[ -z "$RX" ] && RX=0
+[ -z "$TX" ] && TX=0
+echo "$common_name $RX $TX" >> /var/log/openvpn/traffic.log 2>/dev/null
+exit 0
+CEOF
+    chmod 755 "$DISCONNECT_SH"
 }
 
 write_pam() {
@@ -237,7 +258,9 @@ cmd_install() {
     ensure_jailed_group
     write_pam
     write_connect_hook
+    write_disconnect_hook
     write_server_conf "$PORT" "$DNS"
+    touch "$TRAFFIC_LOG" 2>/dev/null
 
     echo "[4/6] Enabling NAT / IP forwarding..."
     apply_nat
@@ -273,11 +296,14 @@ cmd_sync() {
     DNS=$(db_dns);   [ -z "$DNS" ] && DNS=$(detect_dns)
     case "$PORT" in ''|*[!0-9]*) PORT=1194 ;; esac
     # full rewrite from the CURRENT template (upgrade-safe): brings the
-    # limit hook, status log, management socket, redirect-gateway push
-    # and NAT rules to every pre-existing installation as well
+    # limit hook, disconnect traffic hook, status log, management socket,
+    # redirect-gateway push and NAT rules to every pre-existing
+    # installation as well
     write_connect_hook
+    write_disconnect_hook
     write_server_conf "$PORT" "$DNS"
     apply_nat
+    touch "$TRAFFIC_LOG" 2>/dev/null
     systemctl restart openvpn-server@prosn 2>/dev/null
     rebuild_client
     echo "OpenVPN synced: port=$PORT dns=$DNS (config refreshed + NAT verified)"
