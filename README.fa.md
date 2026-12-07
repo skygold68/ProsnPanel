@@ -1,6 +1,6 @@
 # پنل مدیریت ProSn | ProSn Panel
 
-پنل کامل مدیریت کاربران SSH برای اوبونتو — رابط وب فارسی راست‌به‌چپ، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با ShahanPanel**.
+پنل کامل مدیریت کاربران SSH برای اوبونتو — رابط وب فارسی راست‌به‌چپ، مانیتورینگ ترافیک هر کاربر، اتوماسیون کرون و **API کاملاً سازگار با پنل مرجع**.
 
 - لینک پنل: `http://SERVER_IP/p`
 - API: `POST http://SERVER_IP/apiV1/api.php`
@@ -66,7 +66,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/inst
 
 استک نصب‌شده: Apache2 + PHP 8.1 (یا PHP مخزن توزیع) + MariaDB + nethogs + vnstat + qrencode.
 
-## 🔌 API — دقیقاً مطابق ShahanPanel
+## 🔌 API — دقیقاً مطابق پنل مرجع
 
 **Endpoint:** `POST /apiV1/api.php` — توکن در body (form-urlencoded یا JSON) یا query string (`?token=...`)
 
