@@ -278,6 +278,21 @@ phpver_mod=$($phpbin -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')
 a2enmod "php${phpver_mod}" >/dev/null 2>&1 || a2enmod php >/dev/null 2>&1 || true
 systemctl restart apache2
 
+# ---------- OpenVPN (auto when the port is already configured) ----------
+# Fresh installs: openvpnport = 0 -> nothing happens (install later via
+# the prosn menu, option 13).  Upgrades where the admin already saved a
+# non-zero OpenVPN port in Settings get the unified server installed
+# automatically — but NEVER when an OpenVPN server already exists on
+# this machine (a self-installed server on e.g. port 443 keeps running
+# and the panel only attaches to it, no port conflict).
+mkdir -p /var/log/openvpn 2>/dev/null
+ovp_port=$(mysql -N -e "use ${DBNAME}; select openvpnport from setting where id='1';" 2>/dev/null | tr -dc '0-9')
+if [ -n "$ovp_port" ] && [ "$ovp_port" != "0" ] && [ -x /usr/local/bin/prosn-ovpn ] \
+   && [ ! -d /etc/openvpn ]; then
+    info "[extra] Installing unified OpenVPN (port ${ovp_port})..."
+    /usr/local/bin/prosn-ovpn install "$ovp_port" "" || warn "OpenVPN auto-install failed - run 'prosn' menu option 13"
+fi
+
 # first backup
 nowdate=$(date +"%Y-%m-%d-%H-%M-%S")
 mysqldump -u root "${DBNAME}" > "/var/www/html/p/backup/${nowdate}-install.sql" 2>/dev/null
