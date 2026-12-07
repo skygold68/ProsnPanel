@@ -7,7 +7,22 @@
 
 /* ---- Panel ---- */
 $PANEL_TITLE   = 'پنل مدیریت ProSn';
-$PANEL_VERSION = '1.4.0';
+/* Real version comes from versionp.txt (written by install.sh from the
+ * repo version.txt) so the UI badge always matches the DEPLOYED release.
+ * Hard-coding here made a fresh 1.6 install display "v1.4.0" and misled
+ * the admin into thinking the upgrade never arrived. */
+$PANEL_VERSION = '1.7.0';
+$_prosnVerFile = '/var/www/html/p/versionp.txt';
+if (!is_file($_prosnVerFile)) {
+    $_prosnVerFile = __DIR__ . '/../versionp.txt';
+}
+if (is_file($_prosnVerFile)) {
+    $_prosnVer = trim((string)@file_get_contents($_prosnVerFile));
+    if (preg_match('/^\d+\.\d+(\.\d+)?$/', $_prosnVer)) {
+        $PANEL_VERSION = $_prosnVer;
+    }
+}
+unset($_prosnVerFile, $_prosnVer);
 
 /* ---- Database (panel admin user is also the MySQL user) ---- */
 $DB_HOST = 'localhost';
