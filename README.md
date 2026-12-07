@@ -40,8 +40,8 @@ A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic 
 
 **Automation | اتوماسیون (cron)**
 - `expire.php` هر دقیقه — فعال‌سازی اشتراک از اولین اتصال، منقضی‌سازی، حذف خودکار، پیام تلگرام
-- `posttraffic.php` هر دقیقه — نمونه‌برداری ترافیک با nethogs (۱۰ ثانیه × ۶) و ذخیره مصرف هر کاربر
-- `killusers.sh` هر دقیقه — قفل و قطع کاربران غیرفعال/منقضی/اتمام ترافیک + **اعمال واقعی محدودیت اتصال همزمان (multiuser):** سشن‌های بالای سقف هر کاربر قطع می‌شوند (سشن‌های قدیمی می‌مانند) + قطع سشن OpenVPN کاربران غیرمعتبر و پر از سقف + حذف حساب‌های یتیم (حساب‌هایی که در پنل ثبت نیستند)
+- `posttraffic.php` هر دقیقه — نمونه‌برداری ترافیک با nethogs (۱۰ ثانیه × ۶) و ذخیره مصرف هر کاربر + ترافیک سشن‌های OpenVPN از هوک client-disconnect
+- `killusers.sh` هر دقیقه — قفل و قطع کاربران غیرفعال/منقضی/اتمام ترافیک + **اعمال واقعی محدودیت اتصال همزمان (multiuser):** سشن‌های بالای سقف هر کاربر قطع می‌شوند (سشن‌های قدیمی می‌مانند) + قطع سشن OpenVPN کاربران غیرمعتبر روی همه سرورهای OpenVPN + خودترمیمی OpenVPN + حذف حساب‌های یتیم
 - `autobackup.php` هر ساعت — پشتیبان بر اساس تنظیم
 
 **Security | امنیت کاربران تونل**
@@ -54,8 +54,11 @@ A complete SSH user management panel for Ubuntu — Persian RTL web UI, traffic 
 - همه کاربران با **یک فایل کانفیگ مشترک** وصل می‌شوند (`/p/ovpn.php` یا دکمه داشبورد) — ورود با نام کاربری/رمز خود پنل (PAM)
 - **DNS سرور** داخل کانفیگ قرار می‌گیرد و همچنین از سمت سرور به کلاینت‌ها push می‌شود
 - نصب از کنسول: گزینه **13) Install OpenVPN (unified config)**، حذف: گزینه **25**
-- **محدودیت اتصال همزمان در OpenVPN هم واقعاً اعمال می‌شود:** هوک client-connect در لحظه اتصال و کرون دقیقه‌ای (management socket) سشن‌های بالای سقف را رد/قطع می‌کنند
+- **محدودیت اتصال همزمان در OpenVPN هم واقعاً اعمال می‌شود:** هوک client-connect در لحظه اتصال و کرون دقیقه‌ای (management socket) سشن‌های بالای سقف را رد/قطع می‌کنند — روی همه سرورهای OpenVPN دارای management socket
 - احراز هویت فقط برای کاربران گروه `jailed` (کاربران مدیریت‌شده پنل) — root و حساب‌های سیستمی اجازه ورود ندارند
+- **عبور ترافیک از تونل (رفع مشکل myip):** `redirect-gateway` + DNS به کلاینت push می‌شود و سرور `ip_forward` + NAT/MASQUERADE را برای **شبکه واقعی هر کانفیگ** خودکار و ماندگار برقرار می‌کند — ترافیک کلاینت واقعاً از تونل می‌گذرد
+- **کاربر OpenVPN در پنل آنلاین دیده می‌شود:** پنل فایل status همه سرورهای OpenVPN (کانفیگ یکپارچه + هر سرور جداگانه‌ای که خودتان نصب کرده باشید، مثلا پورت 443) را خودکار پیدا و سشن‌های زنده را نمایش می‌دهد
+- **حساب ترافیک OpenVPN:** هوک client-disconnect بایت‌های هر سشن را ثبت و کرون دقیقه‌ای مصرف واقعی را به کاربر اضافه می‌کند
 
 ---
 
@@ -67,6 +70,8 @@ bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/inst
 
 Requirements | پیش‌نیاز: Ubuntu 20.04 / 22.04 / 24.04 — اجرا با root.
 During install enter admin username/password (default `admin` / `123456`). Do **not** use `root` as panel username.
+
+اگر پورت OpenVPN را از قبل در تنظیمات ذخیره کرده باشید و سرور OpenVPN دیگری وجود نداشته باشد، نصب‌کننده خودش OpenVPN یکپارچه را نصب می‌کند.
 
 Installed stack: Apache2 + PHP 8.1 (or distro PHP) + MariaDB + nethogs + vnstat + qrencode.
 
