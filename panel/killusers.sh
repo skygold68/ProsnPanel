@@ -10,6 +10,8 @@
 #  5. Orphan sweep: removes panel-managed accounts (members of the
 #     "jailed" group) that no longer exist in the panel DB — e.g. an
 #     account a tunnel client kept alive while it was being deleted.
+#  6. OpenVPN self-heal: completes limit hook / status log / management
+#     socket / redirect-gateway / NAT on installs made by older versions.
 # ============================================================
 
 MYSQL="mysql -N prosn"
@@ -143,6 +145,70 @@ if [ ! -f "$BACKUP_DIR/.restoring" ] && getent group jailed >/dev/null 2>&1; the
             userdel -f -r "$u" >/dev/null 2>&1
         fi
     done
+fi
+
+# ------------------------------------------------------------
+# 6. OpenVPN self-heal — an install made by prosn-ovpn < v1.5 may
+#    run a server config WITHOUT the limit hook / status log /
+#    management socket / redirect-gateway push.  Append whatever
+#    is missing, restart once, and re-assert NAT so client traffic
+#    always flows through the tunnel.  Idempotent: after the first
+#    heal the greps match and nothing is restarted again.
+# ------------------------------------------------------------
+OVPN_CONF="/etc/openvpn/server/prosn.conf"
+if [ -f "$OVPN_CONF" ]; then
+    CHANGED=0
+    mkdir -p /etc/openvpn/prosn /var/log/openvpn /etc/iptables 2>/dev/null
+
+    grep -q '^client-connect ' "$OVPN_CONF" 2>/dev/null || \
+        { echo 'client-connect /etc/openvpn/prosn/connect.sh' >> "$OVPN_CONF"; CHANGED=1; }
+    grep -q '^status ' "$OVPN_CONF" 2>/dev/null || \
+        { printf 'status /var/log/openvpn/status.log 1\nstatus-version 3\n' >> "$OVPN_CONF"; CHANGED=1; }
+    grep -q '^management ' "$OVPN_CONF" 2>/dev/null || \
+        { echo 'management 127.0.0.1 7505' >> "$OVPN_CONF"; CHANGED=1; }
+    grep -q '^script-security ' "$OVPN_CONF" 2>/dev/null || \
+        { echo 'script-security 2' >> "$OVPN_CONF"; CHANGED=1; }
+    grep -q 'redirect-gateway' "$OVPN_CONF" 2>/dev/null || \
+        { printf 'push "redirect-gateway def1 bypass-dhcp"\npush "block-ipv6"\n' >> "$OVPN_CONF"; CHANGED=1; }
+
+    if [ ! -f /etc/openvpn/prosn/connect.sh ]; then
+        cat > /etc/openvpn/prosn/connect.sh << 'CEOF'
+#!/bin/bash
+# ProSn Panel | real-time per-user OpenVPN connection limit
+[ -n "$common_name" ] || exit 0
+LIMIT=$(/usr/bin/mysql -N prosn -e "SELECT multiuser FROM users WHERE username='$common_name' AND enable='true';" 2>/dev/null | tr -dc '0-9')
+if [ -z "$LIMIT" ]; then
+    echo "$(date '+%F %T') DENY cn=$common_name reason=no-valid-user" >> /var/log/openvpn/limit.log 2>/dev/null
+    exit 1
+fi
+[ "$LIMIT" -lt 1 ] && LIMIT=1
+CNT=$(awk -F',' -v cn="$common_name" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}' /var/log/openvpn/status.log 2>/dev/null)
+if [ "${CNT:-0}" -ge "$LIMIT" ]; then
+    echo "$(date '+%F %T') DENY cn=$common_name limit=$LIMIT active=${CNT:-0}" >> /var/log/openvpn/limit.log 2>/dev/null
+    exit 1
+fi
+exit 0
+CEOF
+        chmod 755 /etc/openvpn/prosn/connect.sh
+        CHANGED=1
+    fi
+
+    # NAT rules must exist for tunneled traffic to reach the internet
+    OVIFACE=$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')
+    [ -z "$OVIFACE" ] && OVIFACE=eth0
+    iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o "$OVIFACE" -j MASQUERADE 2>/dev/null || \
+        { iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o "$OVIFACE" -j MASQUERADE; CHANGED=1; }
+    iptables -C FORWARD -s 10.8.0.0/24 -j ACCEPT 2>/dev/null || \
+        { iptables -I FORWARD 1 -s 10.8.0.0/24 -j ACCEPT; CHANGED=1; }
+    iptables -C FORWARD -d 10.8.0.0/24 -j ACCEPT 2>/dev/null || \
+        { iptables -I FORWARD 1 -d 10.8.0.0/24 -j ACCEPT; CHANGED=1; }
+    iptables-save > /etc/iptables/rules.v4 2>/dev/null
+    grep -q '^net\.ipv4\.ip_forward=1' /etc/sysctl.conf 2>/dev/null || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+
+    if [ "$CHANGED" = "1" ] && systemctl is-active --quiet openvpn-server@prosn 2>/dev/null; then
+        systemctl restart openvpn-server@prosn >/dev/null 2>&1
+    fi
 fi
 
 exit 0
