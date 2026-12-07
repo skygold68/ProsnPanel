@@ -42,8 +42,8 @@ function prosn_backup_is_family(string $sql): bool
 /* remove CREATE DATABASE / USE statements (keep everything else) */
 function prosn_backup_strip_db_lines(string $sql): string
 {
-    $sql = preg_replace('/^\s*CREATE DATABASE[^;]*;\s*$/mi', '', $sql);
-    $sql = preg_replace('/^\s*USE\s+`?[A-Za-z0-9_]+`?\s*;\s*$/mi', '', $sql);
+    $sql = preg_replace('/^\\s*CREATE DATABASE[^;]*;\\s*$/mi', '', $sql);
+    $sql = preg_replace('/^\\s*USE\\s+`?[A-Za-z0-9_]+`?\\s*;\\s*$/mi', '', $sql);
     return (string)$sql;
 }
 
@@ -141,7 +141,7 @@ function prosn_sql_date($v): ?string
     if ($v === null) return null;
     $v = trim((string)$v);
     if ($v === '' || $v === '0000-00-00') return null;
-    if (preg_match('/^(\d{4}-\d{2}-\d{2})/', $v, $m)) return $m[1];
+    if (preg_match('/^(\\d{4}-\\d{2}-\\d{2})/', $v, $m)) return $m[1];
     return null;
 }
 
@@ -196,6 +196,48 @@ function prosn_import_ensure_schema(): void
     if (isset($cols['telegramid']) && strpos($cols['telegramid'], 'varchar(100)') === false) {
         db_exec("ALTER TABLE users MODIFY telegramid VARCHAR(100) NOT NULL DEFAULT ''");
     }
+
+    /* setting table: guarantees every column the panel queries exists.
+     * Older or foreign dumps restore a settings row written by an older
+     * schema — without these columns the settings/OpenVPN/webhook pages
+     * break and the online status stops working after a restore. */
+    try {
+        $scols = [];
+        foreach (db_fetch_all("SHOW COLUMNS FROM setting") as $c) {
+            $scols[$c['Field']] = true;
+        }
+        $want = [
+            'sshport'           => "INT NOT NULL DEFAULT 22",
+            'udpport'           => "INT NOT NULL DEFAULT 7300",
+            'dropbearport'      => "INT NOT NULL DEFAULT 0",
+            'tuicport'          => "INT NOT NULL DEFAULT 0",
+            'openvpnport'       => "INT NOT NULL DEFAULT 0",
+            'ovpndns'           => "VARCHAR(64) NOT NULL DEFAULT ''",
+            'subdomain'         => "VARCHAR(128) NOT NULL DEFAULT ''",
+            'botToken'          => "VARCHAR(128) NOT NULL DEFAULT ''",
+            'adminId'           => "VARCHAR(64) NOT NULL DEFAULT ''",
+            'expireddays'       => "INT NOT NULL DEFAULT 0",
+            'connectionmessage' => "TEXT NULL",
+            'autobackup'        => "VARCHAR(8) NOT NULL DEFAULT 'off'",
+            'antihackermax'     => "INT NOT NULL DEFAULT 5",
+            'antihackerlock'    => "INT NOT NULL DEFAULT 10",
+            'webhooksecret'     => "VARCHAR(64) NOT NULL DEFAULT ''",
+            'renewmsg'          => "TEXT NULL",
+            'trafficmsg'        => "TEXT NULL",
+            'expiremsg'         => "TEXT NULL",
+        ];
+        foreach ($want as $col => $def) {
+            if (!isset($scols[$col])) {
+                db_exec("ALTER TABLE setting ADD COLUMN " . $col . " " . $def);
+            }
+        }
+        /* the single settings row (id=1) must always exist */
+        if ((int)(db_fetch_value("SELECT COUNT(*) FROM setting WHERE id = 1") ?? 0) === 0) {
+            db_exec("INSERT INTO setting (id, adminuser, adminpassword) VALUES (1, 'admin', 'admin')");
+        }
+    } catch (Throwable $e) {
+        /* setting table itself missing — the dump's own CREATE TABLE covers it */
+    }
 }
 
 /* tolerant statement runner (collects errors, keeps going) */
@@ -234,7 +276,7 @@ function prosn_import_family(array $stmts, array &$errors): array
     foreach ($stmts as $stmt) {
         $t = ltrim($stmt);
         if ($t === '' || stripos($t, 'INSERT') !== 0) continue;
-        if (!preg_match('/^INSERT\s+(IGNORE\s+)?INTO\s+`?users`?\s*(\([^)]*\))?\s*VALUES\s*(.*)$/is', $t, $m)) continue;
+        if (!preg_match('/^INSERT\\s+(IGNORE\\s+)?INTO\\s+`?users`?\\s*(\\([^)]*\\))?\\s*VALUES\\s*(.*)$/is', $t, $m)) continue;
         $colstr = trim((string)$m[2]);
         $vals   = (string)$m[3];
 
@@ -300,7 +342,7 @@ function prosn_import_family(array $stmts, array &$errors): array
     foreach ($stmts as $stmt) {
         $t = ltrim($stmt);
         if ($t === '' || stripos($t, 'INSERT') !== 0) continue;
-        if (!preg_match('/^INSERT\s+(IGNORE\s+)?INTO\s+`?(Traffic|ApiToken|setting)`?\s*(\([^)]*\))?\s*VALUES\s*(.*)$/is', $t, $m)) continue;
+        if (!preg_match('/^INSERT\\s+(IGNORE\\s+)?INTO\\s+`?(Traffic|ApiToken|setting)`?\\s*(\\([^)]*\\))?\\s*VALUES\\s*(.*)$/is', $t, $m)) continue;
         $table = strtolower($m[2]);
         $vals  = (string)$m[4];
 
@@ -448,7 +490,7 @@ function prosn_restore_backup_file_inner(string $path): array
     }
 
     /* MariaDB sandbox-mode marker would fail on mysqli — drop it */
-    $sql = preg_replace('/^\/\*M!999999\\\\- enable the sandbox mode \*\/\s*/i', '', $sql);
+    $sql = preg_replace('/^\\/\\*M!999999\\\\- enable the sandbox mode \\*\\/\\s*/i', '', $sql);
     $sql = prosn_backup_strip_db_lines($sql);
 
     /* widen schema BEFORE mapped rows arrive */
