@@ -142,6 +142,140 @@ function prosn_lsof_remote_ip(string $name): string
     return preg_replace('/:[0-9]+$/', '', $remote);
 }
 
+/* ------------------------------------------------------------
+ * OpenVPN status sources + parsers (shared by online detection
+ * and diagnostics).  Designed so that ANY OpenVPN server on this
+ * machine — the unified ProSn server AND self-installed ones
+ * (e.g. a manual setup on port 443) — shows its live sessions:
+ *   status files : common defaults + the `status <path>` directive
+ *                  of every server config found in /etc/openvpn
+ *                  (and in running processes) — BOTH formats parsed:
+ *                  v3 "CLIENT_LIST,..." and v1 "Common Name,Real
+ *                  Address,..." rows
+ *   mgmt sockets : every `management 127.0.0.1 <port>` directive —
+ *                  live `status 3` query as the bulletproof fallback
+ *                  when a status file is missing, stale (long update
+ *                  interval) or written in the v1 format
+ * ---------------------------------------------------------- */
+
+/* every OpenVPN server config on this machine: /etc/openvpn dirs
+ * plus any --config path of the running processes (ps), so servers
+ * started manually from any location are covered too */
+function prosn_ovpn_confs(): array
+{
+    $confs = [];
+    foreach (['/etc/openvpn/server', '/etc/openvpn'] as $dir) {
+        $list = @scandir($dir);
+        if (!$list) continue;
+        foreach ($list as $f) {
+            if ($f === '.' || $f === '..') continue;
+            if (!preg_match('/\.(conf|ovpn)$/', $f)) continue;
+            if (is_file($dir . '/' . $f)) $confs[] = $dir . '/' . $f;
+        }
+    }
+    $ps = @shell_exec('/usr/bin/ps -eo args 2>/dev/null') ?: '';
+    foreach (preg_split('/\r?\n/', (string)$ps) as $cl) {
+        if (stripos((string)$cl, 'openvpn') === false) continue;
+        if (preg_match('/--config(?:=|\s+)"?([^"\s]+)"?/', (string)$cl, $m) && is_file($m[1])) {
+            if (!in_array($m[1], $confs, true)) $confs[] = $m[1];
+        }
+    }
+    return $confs;
+}
+
+/* status-file paths + management ports declared by every local server */
+function prosn_ovpn_sources(): array
+{
+    $files = [
+        '/var/log/openvpn/status.log',
+        '/var/log/openvpn/openvpn-status.log',
+        '/etc/openvpn/openvpn-status.log',
+    ];
+    $mgmt = [];
+    foreach (prosn_ovpn_confs() as $cf) {
+        $cfg = sx('/usr/bin/cat ' . escapeshellarg($cf));
+        if (!$cfg) continue;
+        if (preg_match('/^\s*status\s+(?:"([^"]+)"|([^\s#]+))/m', $cfg, $m)) {
+            $p = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
+            if ($p !== '' && $p[0] === '/') $files[] = $p;
+        }
+        if (preg_match('/^\s*management\s+(\S+)\s+([0-9]+)/m', $cfg, $mm)) {
+            if (in_array($mm[1], ['127.0.0.1', 'localhost'], true)) $mgmt[] = $mm[2];
+        }
+    }
+    /* servers started WITHOUT a config file (--status/--management on the CLI) */
+    $ps = @shell_exec('/usr/bin/ps -eo args 2>/dev/null') ?: '';
+    foreach (preg_split('/\r?\n/', (string)$ps) as $cl) {
+        if (stripos((string)$cl, 'openvpn') === false) continue;
+        if (preg_match('/--status(?:=|\s+)"?([^"\s]+)"?/', (string)$cl, $m) && ($m[1][0] ?? '') === '/') $files[] = $m[1];
+        if (preg_match('/--management(?:=|\s+)\s*"?([0-9.]+)"?\s+([0-9]+)/', (string)$cl, $m2)
+            && in_array($m2[1] ?? '', ['127.0.0.1', 'localhost'], true)) {
+            $mgmt[] = $m2[2];
+        }
+    }
+    return ['files' => array_values(array_unique($files)), 'mgmt' => array_values(array_unique($mgmt))];
+}
+
+/* parse ONE status file or management response — both formats:
+ *   v3: CLIENT_LIST,<cn>,<real addr:port>,<virtual>,...
+ *   v1: "OpenVPN CLIENT LIST" section with "Common Name,Real Address,..." rows
+ * returns [ ['username' =>, 'ip' =>, 'realaddr' =>], ... ] */
+function prosn_parse_ovpn_sessions(string $data): array
+{
+    $out = [];
+    $v1  = false;
+    foreach (preg_split('/\r?\n/', $data) as $line) {
+        $line = trim($line);
+        if ($line === '') { $v1 = false; continue; }
+        if (strncmp($line, 'CLIENT_LIST,', 12) === 0) {          /* v3 */
+            $f = explode(',', $line);
+            if (count($f) >= 3 && ($f[1] ?? '') !== '') {
+                $ra = (string)$f[2];
+                $out[] = ['username' => (string)$f[1], 'ip' => preg_replace('/:[0-9]+$/', '', $ra), 'realaddr' => $ra];
+            }
+            continue;
+        }
+        if (strpos($line, 'OpenVPN CLIENT LIST') === 0) { $v1 = true; continue; }
+        if (!$v1) continue;
+        if (strpos($line, 'Updated') === 0) continue;                       /* v1 rows */
+        if (strpos($line, 'Common Name,Real Address') === 0) continue;      /* column header */
+        if (preg_match('/^(ROUTING TABLE|GLOBAL STATS|END)/', $line)) { $v1 = false; continue; }
+        $f = explode(',', $line);
+        if (count($f) < 2 || trim($f[0]) === '' || trim($f[1]) === '') continue;
+        $cn = trim($f[0]);
+        $ra = trim($f[1]);
+        $ip = preg_replace('/:[0-9]+$/', '', $ra);
+        if ($ip === $ra && !filter_var($ip, FILTER_VALIDATE_IP)) continue;  /* not an addr row */
+        $out[] = ['username' => $cn, 'ip' => $ip, 'realaddr' => $ra];
+    }
+    return $out;
+}
+
+/* live session query through a management socket (127.0.0.1:<port>) —
+ * returns ['ok' => bool, 'sessions' => [...]] ; the `status 3` reply uses
+ * the same CLIENT_LIST rows as a status-version-3 file */
+function prosn_query_ovpn_mgmt(string $port): array
+{
+    $none = ['ok' => false, 'sessions' => []];
+    if (!function_exists('fsockopen') || $port === '' || !ctype_digit($port)) return $none;
+    $err = 0; $msg = '';
+    $fp = @fsockopen('127.0.0.1', (int)$port, $err, $msg, 1.0);
+    if (!$fp) return $none;
+    stream_set_timeout($fp, 1);
+    fwrite($fp, "status 3\nquit\n");
+    $data = '';
+    $t0 = microtime(true);
+    while (!feof($fp) && strlen($data) < 262144 && (microtime(true) - $t0) < 2.0) {
+        $chunk = @fread($fp, 8192);
+        if ($chunk === false || $chunk === '') break;
+        $data .= $chunk;
+        if (preg_match('/\nEND\s*$/', $data)) break;
+    }
+    fclose($fp);
+    if ($data === '') return $none;
+    return ['ok' => true, 'sessions' => prosn_parse_ovpn_sessions($data)];
+}
+
 function online_users(): array
 {
     $users = [];
@@ -187,47 +321,34 @@ function online_users(): array
         ];
     }
 
-    /* ---- source 3: OpenVPN (ANY server, unified or self-installed) ----
-     * Candidate status files: the unified ProSn server log, the common
-     * defaults, plus the `status <path>` directive parsed out of every
-     * OpenVPN server config found on this machine.  This way OpenVPN
-     * sessions are visible in the panel even when the OpenVPN server
-     * was installed outside the panel (e.g. a manual setup on port 443). */
-    $stFiles = [
-        '/var/log/openvpn/status.log',
-        '/var/log/openvpn/openvpn-status.log',
-        '/etc/openvpn/openvpn-status.log',
-    ];
-    foreach (['/etc/openvpn/server', '/etc/openvpn'] as $ovDir) {
-        $list = @scandir($ovDir);
-        if (!$list) continue;
-        foreach ($list as $f) {
-            if ($f === '.' || $f === '..') continue;
-            if (!preg_match('/\.(conf|ovpn)$/', $f)) continue;
-            $cfg = sx('/usr/bin/cat ' . escapeshellarg($ovDir . '/' . $f));
-            if (!$cfg) continue;
-            if (preg_match('/^\s*status\s+(?:"([^"]+)"|([^\s#]+))/m', $cfg, $m)) {
-                $p = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
-                if ($p !== '' && $p[0] === '/') $stFiles[] = $p;
-            }
+    /* ---- source 3: OpenVPN (ANY server on this machine) ----
+     * 3a. every status file (common defaults + `status` directive of
+     *     every config + --status CLI paths) — BOTH formats parsed
+     *     (v3 CLIENT_LIST rows and v1 Common Name rows), so foreign /
+     *     self-installed servers (e.g. port 443) are visible too
+     * 3b. fallback when the status files yielded NOTHING: live
+     *     `status 3` query on every management socket — covers stale
+     *     status files (long update interval) and v1 files */
+    $src = prosn_ovpn_sources();
+    $ovpnFound = 0;
+    if ($src['files']) {
+        $ovlog = sx('/usr/bin/cat ' . implode(' ', array_map('escapeshellarg', $src['files'])));
+        foreach (prosn_parse_ovpn_sessions((string)$ovlog) as $s) {
+            $key = 'ovpn|' . $s['username'] . '|' . $s['realaddr'];
+            if (isset($seen[$key])) continue;
+            $seen[$key] = true;
+            $users[] = ['username' => $s['username'], 'ip' => $s['ip'], 'pid' => ''];
+            $ovpnFound++;
         }
     }
-    $stFiles = array_values(array_unique($stFiles));
-    if ($stFiles) {
-        $ovlog = sx('/usr/bin/cat ' . implode(' ', array_map('escapeshellarg', $stFiles)));
-        if ($ovlog) {
-            foreach (preg_split('/\r?\n/', $ovlog) as $line) {
-                if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
-                $f = explode(',', $line);
-                if (count($f) < 4 || ($f[1] ?? '') === '') continue;
-                $username = $f[1];                          /* username-as-common-name */
-                $realaddr = $f[2];                          /* 1.2.3.4:50000 */
-                $ip       = preg_replace('/:[0-9]+$/', '', $realaddr);
-                /* one entry per live session (duplicate-cn = several devices) */
-                $key = 'ovpn|' . $username . '|' . $realaddr;
+    if ($ovpnFound === 0) {
+        foreach ($src['mgmt'] as $mp) {
+            $mr = prosn_query_ovpn_mgmt($mp);
+            foreach ($mr['sessions'] as $s) {
+                $key = 'ovpn|' . $s['username'] . '|' . $s['realaddr'];
                 if (isset($seen[$key])) continue;
                 $seen[$key] = true;
-                $users[] = ['username' => $username, 'ip' => $ip, 'pid' => ''];
+                $users[] = ['username' => $s['username'], 'ip' => $s['ip'], 'pid' => ''];
             }
         }
     }
@@ -246,70 +367,98 @@ function online_count_map(): array
 
 /* ------------------------------------------------------------
  * OpenVPN session diagnostics (shown in the online-users modal)
- * Parses the SAME status files as online_users() source 3 and
- * classifies every live session:
- *   matched   - the common name is a panel username (unified
- *               PAM server, per-user limits apply)
- *   unmatched - a foreign certificate CN (self-installed OpenVPN
- *               server, e.g. on port 443; these sessions can
- *               never match panel users and the per-user limits
- *               do not apply to them)
- * Also reports which status files were found and whether the
- * unified client.ovpn exists for download.
+ * Reports exactly WHAT the panel sees so an "empty online list"
+ * is never a mystery again:
+ *   file_details : every status file candidate — exists? readable?
+ *                  which format (v3/v1)? how many sessions?
+ *   mgmt_details : every management socket — did it answer? how
+ *                  many live sessions via `status 3`?
+ *   sessions     : total de-duplicated live sessions (files + mgmt)
+ *   matched      / unmatched - session names that are / are not
+ *                  panel usernames (foreign certificate CNs)
+ *   client_remote / server_port - the port the downloaded client.ovpn
+ *                  points at vs the port the unified server actually
+ *                  listens on (reinstall => stale client.ovpn!)
  * ------------------------------------------------------------ */
 function ovpn_session_diagnostics(): array
 {
-    $files = [
-        '/var/log/openvpn/status.log',
-        '/var/log/openvpn/openvpn-status.log',
-        '/etc/openvpn/openvpn-status.log',
-    ];
-    foreach (['/etc/openvpn/server', '/etc/openvpn'] as $ovDir) {
-        $list = @scandir($ovDir);
-        if (!$list) continue;
-        foreach ($list as $f) {
-            if ($f === '.' || $f === '..') continue;
-            if (!preg_match('/\.(conf|ovpn)$/', $f)) continue;
-            $cfg = sx('/usr/bin/cat ' . escapeshellarg($ovDir . '/' . $f));
-            if (!$cfg) continue;
-            if (preg_match('/^\s*status\s+(?:"([^"]+)"|([^\s#]+))/m', $cfg, $m)) {
-                $p = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
-                if ($p !== '' && $p[0] === '/') $files[] = $p;
-            }
-        }
-    }
-    $files = array_values(array_unique($files));
+    $src = prosn_ovpn_sources();
 
-    $cns = [];
-    foreach ($files as $fp) {
-        $data = sx('/usr/bin/cat ' . escapeshellarg($fp));
-        if (!$data) continue;
-        foreach (preg_split('/\r?\n/', $data) as $line) {
-            if (strncmp($line, 'CLIENT_LIST,', 12) !== 0) continue;
-            $f = explode(',', $line);
-            if (($f[1] ?? '') === '') continue;
-            $cns[$f[1]] = true;
+    $all         = [];
+    $fileDetails = [];
+    foreach ($src['files'] as $fp) {
+        $exists = @is_file($fp);
+        $data   = $exists ? (string)sx('/usr/bin/cat ' . escapeshellarg($fp)) : '';
+        $sess   = $data !== '' ? prosn_parse_ovpn_sessions($data) : [];
+        $format = '';
+        if ($data !== '') {
+            if (strpos($data, 'CLIENT_LIST,') !== false) $format = 'v3';
+            elseif (strpos($data, 'OpenVPN CLIENT LIST') !== false) $format = 'v1';
+            else $format = 'unknown';
         }
+        $fileDetails[] = [
+            'path'     => $fp,
+            'exists'   => (bool)$exists,
+            'readable' => $data !== '',
+            'format'   => $format,
+            'sessions' => count($sess),
+        ];
+        foreach ($sess as $s) $all[] = $s;
     }
+
+    $mgmtDetails = [];
+    foreach ($src['mgmt'] as $mp) {
+        $mr = prosn_query_ovpn_mgmt($mp);
+        $mgmtDetails[] = [
+            'port'      => (int)$mp,
+            'responded' => $mr['ok'],
+            'sessions'  => count($mr['sessions']),
+        ];
+        foreach ($mr['sessions'] as $s) $all[] = $s;
+    }
+
+    /* de-duplicate (status files + live mgmt queries may overlap) */
+    $uniq = [];
+    foreach ($all as $s) $uniq[$s['username'] . '|' . $s['realaddr']] = $s;
+    $uniq = array_values($uniq);
 
     $matched = $unmatched = [];
-    foreach (array_keys($cns) as $cn) {
+    foreach ($uniq as $s) {
         $exists = function_exists('db_fetch_value')
-            ? (bool)db_fetch_value("SELECT 1 FROM users WHERE username = ?", 's', [$cn])
+            ? (bool)db_fetch_value("SELECT 1 FROM users WHERE username = ?", 's', [$s['username']])
             : false;
         if ($exists) {
-            $matched[] = $cn;
+            if (!in_array($s['username'], $matched, true)) $matched[] = $s['username'];
         } else {
-            $unmatched[] = $cn;
+            if (!in_array($s['username'], $unmatched, true)) $unmatched[] = $s['username'];
         }
+    }
+
+    /* unified client.ovpn remote vs unified server port (stale config) */
+    $clientRemote = '';
+    $cc = @file_get_contents('/var/www/html/p/openvpn/client.ovpn');
+    if ($cc && preg_match('/^\s*remote\s+(\S+)\s+([0-9]+)/m', $cc, $cm)) {
+        $clientRemote = $cm[1] . ':' . $cm[2];
+    }
+    $serverPort = '';
+    $sc = sx('/usr/bin/cat /etc/openvpn/server/prosn.conf');
+    if ($sc && preg_match('/^\s*port\s+([0-9]+)/m', $sc, $sm)) $serverPort = $sm[1];
+
+    $existing = [];
+    foreach ($fileDetails as $f) {
+        if ($f['exists']) $existing[] = $f['path'];
     }
 
     return [
-        'status_files' => $files,
-        'sessions'     => count($matched) + count($unmatched),
-        'matched'      => $matched,
-        'unmatched'    => $unmatched,
-        'client_ovpn'  => is_file('/var/www/html/p/openvpn/client.ovpn'),
+        'status_files'  => $existing,           /* backward-compatible list */
+        'file_details'  => $fileDetails,
+        'mgmt_details'  => $mgmtDetails,
+        'sessions'      => count($uniq),
+        'matched'       => $matched,
+        'unmatched'     => $unmatched,
+        'client_ovpn'   => is_file('/var/www/html/p/openvpn/client.ovpn'),
+        'client_remote' => $clientRemote,
+        'server_port'   => $serverPort,
     ];
 }
 
