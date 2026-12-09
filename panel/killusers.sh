@@ -60,31 +60,74 @@ fi
 # 2. per-user simultaneous-connection limit (multiuser) — SSH
 #    Every authenticated tunnel session is an sshd (or dropbear)
 #    process owned by the user, so the user's ESTABLISHED sockets
-#    on the SSH port = the user's live connections.  Sessions above
-#    the configured limit are killed; the OLDEST sessions stay.
+#    on the SSH port = the user's live connections.
+#    Ghost-reconnect logic: sessions are counted as DISTINCT public
+#    client IPs (a dropped client leaves a ghost session behind that
+#    lingers in the TCP table; per IP the newest session is its
+#    representative).  When distinct IPs exceed the limit the
+#    NEWEST-WINS policy applies: the newest lim sessions stay, the
+#    oldest ones (the ghost) are cut — reconnecting never breaks.
 # ------------------------------------------------------------
 if [ -n "$LSOF" ]; then
-    SSH_PORT=$(num "$($MYSQL -e "SELECT sshport FROM setting WHERE id=1;" 2>/dev/null)")
-    DROP_PORT=$(num "$($MYSQL -e "SELECT dropbearport FROM setting WHERE id=1;" 2>/dev/null)")
-    [ -z "$SSH_PORT" ] && SSH_PORT=22
 
     while IFS="$(printf '\t')" read -r u lim; do
         [ -z "$u" ] && continue
         case "$lim" in ''|*[!0-9]*) lim=1 ;; esac
         [ "$lim" -lt 1 ] && lim=1
 
-        PIDS="$($LSOF -nP -a -t -u "$u" -iTCP:$SSH_PORT -sTCP:ESTABLISHED 2>/dev/null)"
-        if [ -n "$DROP_PORT" ] && [ "$DROP_PORT" != "0" ] && [ "$DROP_PORT" != "$SSH_PORT" ]; then
-            DROP_PIDS="$($LSOF -nP -a -t -u "$u" -iTCP:$DROP_PORT -sTCP:ESTABLISHED 2>/dev/null)"
-            [ -n "$DROP_PIDS" ] && PIDS="$PIDS
-$DROP_PIDS"
-        fi
+        # (pid <TAB> peer-ip) pairs of the user's established sshd /
+        # dropbear sessions — PORT-AGNOSTIC: ALL established sockets of
+        # the user, filtered by process name (sshd port may have been
+        # changed manually, dropbear may run on its own port)
+        PAIRS=""
+        CURPID=""
+        IS_TUNNEL=0
+        while IFS= read -r REC; do
+            case "$REC" in
+                p[0-9]*) CURPID="${REC#p}" ;;
+                c*)      case "$REC" in
+                             csshd*|cdropbear*) IS_TUNNEL=1 ;;
+                             *) IS_TUNNEL=0; CURPID="" ;;
+                         esac ;;
+                n*)      [ -n "$CURPID" ] || continue
+                         [ "$IS_TUNNEL" = "1" ] || continue
+                         NAME="${REC#n}"
+                         case "$NAME" in
+                             *"->"*) IP="${NAME#*->}"; IP="${IP%:*}"; IP="${IP#'['}"; IP="${IP%\]}" ;;
+                             *)    continue ;;
+                         esac
+                         PAIRS+="${CURPID}$(printf '\t')${IP}
+" ;;
+            esac
+        done < <($LSOF -nP -a -u "$u" -iTCP -sTCP:ESTABLISHED -Fpcn 2>/dev/null)
+        [ -n "$PAIRS" ] || continue
 
-        TOTAL=$(printf '%s\n' "$PIDS" | sed '/^$/d' | sort -un | wc -l)
-        if [ "$TOTAL" -gt "$lim" ]; then
-            printf '%s\n' "$PIDS" | sed '/^$/d' | sort -un | tail -n +$((lim + 1)) | \
-                xargs -r kill -9 2>/dev/null
-        fi
+        KILLPIDS=$(printf '%s' "$PAIRS" | awk -v lim="$lim" '
+            { pids[NR] = $1; ips[NR] = $2 }
+            END {
+                # newest session per peer ip: a reconnecting client from
+                # the same ip always replaces its ghost, never blocked
+                for (i = 1; i <= NR; i++)
+                    if (!(ips[i] in best) || pids[i] + 0 > best[ips[i]] + 0)
+                        best[ips[i]] = pids[i] + 0
+                n = 0; for (ip in best) n++
+                if (n > lim) {
+                    # over the limit = NEWEST-WINS policy: the newest lim
+                    # sessions survive, the OLDEST ones (usually the
+                    # ghost of the dropped client) are cut — so a user
+                    # who reconnects (same or rotated ip) always keeps
+                    # the new session
+                    m = 0; for (ip in best) arr[++m] = best[ip]
+                    for (j = 1; j <= m; j++) {
+                        c = 0
+                        for (k = 1; k <= m; k++)
+                            if (arr[k] > arr[j] || (arr[k] == arr[j] && k < j)) c++
+                        if (c >= lim) killmap[arr[j]] = 1
+                    }
+                }
+                for (i = 1; i <= NR; i++) if (pids[i] in killmap) print pids[i]
+            }' | sort -un)
+        [ -n "$KILLPIDS" ] && printf '%s\n' "$KILLPIDS" | xargs -r kill -9 2>/dev/null
     done <<LIMEOF
 $($MYSQL -e "SELECT username, multiuser FROM users WHERE enable='true';" 2>/dev/null)
 LIMEOF
@@ -156,7 +199,15 @@ if command -v openvpn >/dev/null 2>&1; then
         done
     fi
 
-    # 4b. over-limit OpenVPN sessions (newest sessions are killed)
+    # 4b. over-limit OpenVPN sessions — GHOST-AWARE (v3, newest-wins):
+    #     sessions are counted as DISTINCT public client IPs; when the
+    #     count exceeds users.multiuser the OLDEST sessions (Connected
+    #     Since) are cut through the management socket and the newest
+    #     lim survive — a reconnecting client always keeps its new
+    #     session (v2's oldest-stay killed the reconnection instead).
+    #     (status-version 3 files are TAB-separated: tr '\t' ','
+    #     normalizes both v3 and legacy v1 files for awk; the epoch is
+    #     field 8 in v3 files)
     $MYSQL -e "SELECT username, multiuser FROM users WHERE enable='true';" 2>/dev/null | \
     while IFS="$(printf '\t')" read -r u lim; do
         [ -z "$u" ] && continue
@@ -164,14 +215,35 @@ if command -v openvpn >/dev/null 2>&1; then
         [ "$lim" -lt 1 ] && lim=1
         while IFS="$(printf '\t')" read -r mg st up; do
             [ -n "$mg" ] || continue
-            CNT=$(tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}')
-            if [ "${CNT:-0}" -gt "$lim" ]; then
-                tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" -v keep="$lim" \
-                    '$1=="CLIENT_LIST" && $2==cn {c++; if (c>keep) print $3}' | \
-                    while read -r addr; do
-                        [ -n "$addr" ] && ovpn_kill "$mg" "$addr"
-                    done
-            fi
+            KILLADDRS=$(tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" -v lim="$lim" '
+                $1=="CLIENT_LIST" && $2==cn {
+                    addr = $3; ip = addr; sub(/:[0-9]+$/, "", ip)
+                    sc = ($8 ~ /^[0-9]+$/) ? $8 + 0 : 0
+                    c++; rows[c] = addr; rip[c] = ip; rsc[c] = sc
+                    if (!(ip in bsc) || sc > bsc[ip]) { bsc[ip] = sc; baddr[ip] = addr }
+                }
+                END {
+                    n = 0; for (ip in bsc) n++
+                    if (n > lim) {
+                        # over the limit = NEWEST-WINS policy: the newest
+                        # lim sessions (per Connected Since) survive, the
+                        # OLDEST ones — the ghost of the dropped client —
+                        # are cut, so a reconnecting client (same or
+                        # rotated ip) always keeps its new session
+                        m = 0; for (ip in bsc) { ips[++m] = ip; scs[m] = bsc[ip] }
+                        for (j = 1; j <= m; j++) {
+                            cc = 0
+                            for (k = 1; k <= m; k++)
+                                if (scs[k] > scs[j] || (scs[k] == scs[j] && k < j)) cc++
+                            if (cc >= lim) killmap[baddr[ips[j]]] = 1
+                        }
+                    }
+                    for (a in killmap) print a
+                }')
+            [ -n "$KILLADDRS" ] || continue
+            printf '%s\n' "$KILLADDRS" | while read -r addr; do
+                [ -n "$addr" ] && ovpn_kill "$mg" "$addr"
+            done
         done < "$SRVLIST"
     done
 
@@ -231,24 +303,44 @@ mkdir -p /var/log/openvpn /etc/iptables 2>/dev/null
 grep -q '^net\.ipv4\.ip_forward=1' /etc/sysctl.conf 2>/dev/null || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
 
-# real-time limit hook used by the ProSn unified server
-if [ ! -f /etc/openvpn/prosn/connect.sh ]; then
+# real-time limit hook used by the ProSn unified server.
+# Re-written when the deployed copy is OLDER than v3 (old servers
+# keep the connect-time DENY that blocked reconnects for a minute).
+if [ ! -f /etc/openvpn/prosn/connect.sh ] || ! grep -q 'RECONNECT ALWAYS ALLOWED' /etc/openvpn/prosn/connect.sh 2>/dev/null; then
     mkdir -p /etc/openvpn/prosn 2>/dev/null
     cat > /etc/openvpn/prosn/connect.sh << 'CEOF'
 #!/bin/bash
-# ProSn Panel | real-time per-user OpenVPN connection limit
+# ProSn Panel | OpenVPN client-connect hook (v3)
+# v3: RECONNECT ALWAYS ALLOWED
+#   A client that drops without BYE (app killed, airplane mode,
+#   network switch) keeps its CLIENT_LIST row in the status log for
+#   the keepalive timeout (~60 s).  Counting those rows and denying
+#   the connect BLOCKED immediate reconnects for a whole minute.
+#   v3 therefore NEVER enforces the limit at connect time: the
+#   connection is always accepted, and the per-user limit is
+#   enforced AFTER connect by killusers.sh (minute cron) which cuts
+#   the extra sessions — the newest session per client IP survives,
+#   so the reconnecting client keeps its connection.
+#   The hook only does:
+#     * sanitize the common name (client-supplied input!) and check
+#       the panel user is valid
+#     * first-connection activation: the subscription of a "start on
+#       first connect" user starts EXACTLY at connect time
+#     * lastonline update
 [ -n "$common_name" ] || exit 0
-LIMIT=$(/usr/bin/mysql -N prosn -e "SELECT multiuser FROM users WHERE username='$common_name' AND enable='true';" 2>/dev/null | tr -dc '0-9')
-if [ -z "$LIMIT" ]; then
-    echo "$(date '+%F %T') DENY cn=$common_name reason=no-valid-user" >> /var/log/openvpn/limit.log 2>/dev/null
+CN=$(printf '%s' "$common_name" | tr -cd 'A-Za-z0-9._-')
+[ -n "$CN" ] || exit 0
+VALID=$(/usr/bin/mysql -N prosn -e "SELECT 1 FROM users WHERE username='$CN' AND enable='true';" 2>/dev/null | tr -dc '0-9')
+if [ "$VALID" != "1" ]; then
+    echo "$(date '+%F %T') DENY cn=$CN reason=no-valid-user" >> /var/log/openvpn/limit.log 2>/dev/null
     exit 1
 fi
-[ "$LIMIT" -lt 1 ] && LIMIT=1
-CNT=$(awk -F',' -v cn="$common_name" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}' /var/log/openvpn/status.log 2>/dev/null)
-if [ "${CNT:-0}" -ge "$LIMIT" ]; then
-    echo "$(date '+%F %T') DENY cn=$common_name limit=$LIMIT active=${CNT:-0}" >> /var/log/openvpn/limit.log 2>/dev/null
-    exit 1
-fi
+# first-connection activation (same as the prosn-online collector +
+# expire.php): finishdate=2100-01-01 + days>0 -> startdate=today,
+# finishdate=today+days; days=0 -> unlimited after the first connect
+/usr/bin/mysql prosn -e "UPDATE users SET startdate=CURDATE(), finishdate=DATE_ADD(CURDATE(), INTERVAL days DAY) WHERE enable='true' AND startdate IS NULL AND finishdate='2100-01-01' AND days>0 AND username='$CN';" >/dev/null 2>&1
+/usr/bin/mysql prosn -e "UPDATE users SET startdate=CURDATE(), finishdate=NULL WHERE enable='true' AND startdate IS NULL AND finishdate='2100-01-01' AND IFNULL(days,0)=0 AND username='$CN';" >/dev/null 2>&1
+/usr/bin/mysql prosn -e "UPDATE users SET lastonline=NOW() WHERE username='$CN';" >/dev/null 2>&1
 exit 0
 CEOF
     chmod 755 /etc/openvpn/prosn/connect.sh
@@ -277,12 +369,12 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
     if ! grep -qE '^[[:space:]]*status[[:space:]]' "$OVPN_CONF" 2>/dev/null; then
         printf 'status /var/log/openvpn/status-%s.log 1\n' "$NAME" >> "$OVPN_CONF"
         CHANGED=1
-    elif ! grep -qE '^[[:space:]]*status[[:space:]]+"?[^"[:space:]#]+"?[[:space:]]+1[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
+    elif ! grep -qE '^[[:space:]]*status[[:space:]]+\"?[^\"[:space:]#]+\"?[[:space:]]+1[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
         sed -i -E \
-            -e 's|^([[:space:]]*status[[:space:]]+"[^"]+")[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#"][^[:space:]#]*)[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+"[^"]+")[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#"][^[:space:]#]*)[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+\"[^\"]+\")[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"])[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+\"[^\"]+\")[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"])[[:space:]]*$|\1 1|' \
             "$OVPN_CONF" 2>/dev/null
         CHANGED=1
     fi
@@ -308,9 +400,9 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
 
     # tunnel routing: client traffic must go through the VPN
     grep -q 'redirect-gateway' "$OVPN_CONF" 2>/dev/null || \
-        { printf 'push "redirect-gateway def1 bypass-dhcp"\npush "block-ipv6"\n' >> "$OVPN_CONF"; CHANGED=1; }
+        { printf 'push \"redirect-gateway def1 bypass-dhcp\"\npush \"block-ipv6\"\n' >> "$OVPN_CONF"; CHANGED=1; }
     if ! grep -q 'dhcp-option DNS' "$OVPN_CONF" 2>/dev/null; then
-        printf 'push "dhcp-option DNS %s"\n' "$OVDNS" >> "$OVPN_CONF"
+        printf 'push \"dhcp-option DNS %s\"\n' "$OVDNS" >> "$OVPN_CONF"
         CHANGED=1
     fi
 
@@ -325,7 +417,7 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
     fi
 
     # NAT for the ACTUAL tunnel subnet of this config (not just 10.8.0.0/24)
-    SUBNET=$(awk 'function mask2cidr(m){split(m,o,".");n=0;for(i=1;i<=4;i++){v=o[i]+0;while(v){n+=v%2;v=int(v/2)}}return n} $1=="server"&&NF>=3{print $2"/"mask2cidr($3);exit}' "$OVPN_CONF" 2>/dev/null)
+    SUBNET=$(awk 'function mask2cidr(m){split(m,o,\".\");n=0;for(i=1;i<=4;i++){v=o[i]+0;while(v){n+=v%2;v=int(v/2)}}return n} $1==\"server\"&&NF>=3{print $2\"/\"mask2cidr($3);exit}' "$OVPN_CONF" 2>/dev/null)
     case "$SUBNET" in */*) : ;; *) SUBNET="10.8.0.0/24" ;; esac
     iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$OVIFACE" -j MASQUERADE 2>/dev/null || \
         { iptables -t nat -A POSTROUTING -s "$SUBNET" -o "$OVIFACE" -j MASQUERADE; CHANGED=1; }
