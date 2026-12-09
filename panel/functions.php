@@ -105,14 +105,14 @@ function get_system_uid(string $username): int
 
 /* ------------------------------------------------------------
  * Online users
- * source 1: established sshd connections via lsof
+ * source 0 (preferred): the unified online-status file
+ *   /var/lib/prosn/online.json written by the ROOT collector
+ *   prosn-online (SSH + OpenVPN, every protocol, every server)
+ * fallback 1: established sshd connections via lsof
  *   (works for SSH-tunnel users without PTY — `who` never shows them)
- * source 2: `who` (PTY / console sessions), merged and deduped
- * source 3: OpenVPN unified server — /var/log/openvpn/status.log
- *   (OpenVPN sessions are owned by the daemon, not by a system
- *   user, so lsof/who never show them; status-version 3 lists
- *   every live session as CLIENT_LIST,<username>,<ip:port>,...)
- * return: [ ['username' => .., 'ip' => .., 'pid' => ..], ... ]
+ * fallback 2: `who` (PTY / console sessions), merged and deduped
+ * fallback 3: OpenVPN status files + management sockets
+ * return: [ ['username' => .., 'ip' => .., 'pid' => .., 'proto' => ..], ... ]
  * ---------------------------------------------------------- */
 
 /* SSH port: DB setting first, then config.php global, fallback 22 */
@@ -219,6 +219,9 @@ function prosn_ovpn_sources(): array
 /* parse ONE status file or management response — both formats:
  *   v3: CLIENT_LIST,<cn>,<real addr:port>,<virtual>,...
  *   v1: "OpenVPN CLIENT LIST" section with "Common Name,Real Address,..." rows
+ * IMPORTANT: status-version 3 FILES are TAB-separated (only the
+ * management `status 3` reply uses commas) — tabs are normalized to
+ * commas first, so one parser handles both.
  * returns [ ['username' =>, 'ip' =>, 'realaddr' =>], ... ] */
 function prosn_parse_ovpn_sessions(string $data): array
 {
@@ -227,6 +230,7 @@ function prosn_parse_ovpn_sessions(string $data): array
     foreach (preg_split('/\r?\n/', $data) as $line) {
         $line = trim($line);
         if ($line === '') { $v1 = false; continue; }
+        if (strpos($line, "\t") !== false) $line = str_replace("\t", ',', $line);
         if (strncmp($line, 'CLIENT_LIST,', 12) === 0) {          /* v3 */
             $f = explode(',', $line);
             if (count($f) >= 3 && ($f[1] ?? '') !== '') {
@@ -276,8 +280,91 @@ function prosn_query_ovpn_mgmt(string $port): array
     return ['ok' => true, 'sessions' => prosn_parse_ovpn_sessions($data)];
 }
 
+/* ------------------------------------------------------------
+ * Unified online-status file — written by the ROOT collector
+ * /usr/local/bin/prosn-online (minute cron + on-demand sudo
+ * refresh below).  The panel ONLY READS this file: www-data
+ * never needs lsof/who/status.log permissions.  Root has those
+ * rights and hands over a ready-made list — this is the root
+ * fix for "online users are never shown".
+ *   ssh[i]     = {proto, username, ip, pid}
+ *   openvpn[i] = {proto, username, ip, realaddr, virtual, since}
+ *   users[]    = ssh + openvpn merged
+ * ------------------------------------------------------------ */
+function prosn_online_file_path(): string
+{
+    return '/var/lib/prosn/online.json';
+}
+
+/* read + json-decode the collector file; NULL when missing/broken */
+function prosn_read_online_file(): ?array
+{
+    $raw = @file_get_contents(prosn_online_file_path());
+    if ($raw === false || trim($raw) === '') return null;
+    $d = json_decode($raw, true);
+    if (!is_array($d) || !isset($d['users']) || !is_array($d['users'])) return null;
+    return $d;
+}
+
+/* collector file status for the online-diagnostics modal */
+function prosn_collector_info(?array $data = null): array
+{
+    if ($data === null) $data = prosn_read_online_file();
+    if ($data === null) {
+        return ['present' => false, 'path' => prosn_online_file_path()];
+    }
+    $age = time() - (int)($data['updated'] ?? 0);
+    return [
+        'present'   => true,
+        'path'      => prosn_online_file_path(),
+        'age'       => max(0, $age),
+        'generated' => (string)($data['generated'] ?? ''),
+        'ssh'       => is_array($data['ssh'] ?? null) ? count($data['ssh']) : 0,
+        'openvpn'   => is_array($data['openvpn'] ?? null) ? count($data['openvpn']) : 0,
+    ];
+}
+
 function online_users(): array
 {
+    /* ---- preferred source: unified collector file ---- */
+    $coll = prosn_read_online_file();
+    if ($coll !== null) {
+        $age = time() - (int)($coll['updated'] ?? 0);
+        /* stale (> 2 min): one on-demand root refresh via sudo, then re-read */
+        if ($age < 0 || $age > 120) {
+            if (is_file('/usr/local/bin/prosn-online')) {
+                @shell_exec('sudo /usr/local/bin/prosn-online >/dev/null 2>&1');
+                $coll = prosn_read_online_file();
+            }
+        }
+        if ($coll !== null) {
+            $users = [];
+            $seen  = [];
+            foreach ($coll['users'] as $s) {
+                if (!is_array($s)) continue;
+                $u = (string)($s['username'] ?? '');
+                if ($u === '' || strcasecmp($u, 'root') === 0) continue;
+                $proto = (($s['proto'] ?? '') === 'openvpn') ? 'openvpn' : 'ssh';
+                /* openvpn sessions must stay separate per real addr:port
+                 * (multiuser counts); ssh dedupes on user|ip like before */
+                $key = $proto . '|' . $u . '|' . (string)($proto === 'openvpn'
+                    ? ($s['realaddr'] ?? ($s['ip'] ?? ''))
+                    : ($s['ip'] ?? ''));
+                if (isset($seen[$key])) continue;
+                $seen[$key] = true;
+                $users[] = [
+                    'username' => $u,
+                    'ip'       => (string)($s['ip'] ?? ''),
+                    'pid'      => (string)($s['pid'] ?? ''),
+                    'proto'    => $proto,
+                ];
+            }
+            return $users;
+        }
+    }
+
+    /* ---- fallback: legacy sudo-based detection (collector not
+     *     installed yet) ---- */
     $users = [];
     $seen  = [];
 
@@ -294,7 +381,7 @@ function online_users(): array
         $key = $owner . '|' . $ip;
         if (isset($seen[$key])) continue;
         $seen[$key] = true;
-        $users[] = ['username' => $owner, 'ip' => $ip, 'pid' => (string)$f[1]];
+        $users[] = ['username' => $owner, 'ip' => $ip, 'pid' => (string)$f[1], 'proto' => 'ssh'];
     }
 
     /* ---- source 2: who (PTY / console sessions) ---- */
@@ -318,6 +405,7 @@ function online_users(): array
             'username' => $username,
             'ip'       => $ip,
             'pid'      => (string)$pid,
+            'proto'    => 'ssh',
         ];
     }
 
@@ -337,7 +425,7 @@ function online_users(): array
             $key = 'ovpn|' . $s['username'] . '|' . $s['realaddr'];
             if (isset($seen[$key])) continue;
             $seen[$key] = true;
-            $users[] = ['username' => $s['username'], 'ip' => $s['ip'], 'pid' => ''];
+            $users[] = ['username' => $s['username'], 'ip' => $s['ip'], 'pid' => '', 'proto' => 'openvpn'];
             $ovpnFound++;
         }
     }
@@ -348,7 +436,7 @@ function online_users(): array
                 $key = 'ovpn|' . $s['username'] . '|' . $s['realaddr'];
                 if (isset($seen[$key])) continue;
                 $seen[$key] = true;
-                $users[] = ['username' => $s['username'], 'ip' => $s['ip'], 'pid' => ''];
+                $users[] = ['username' => $s['username'], 'ip' => $s['ip'], 'pid' => '', 'proto' => 'openvpn'];
             }
         }
     }
@@ -369,6 +457,9 @@ function online_count_map(): array
  * OpenVPN session diagnostics (shown in the online-users modal)
  * Reports exactly WHAT the panel sees so an "empty online list"
  * is never a mystery again:
+ *   collector    : the unified online file (/var/lib/prosn/online.json)
+ *                  — present? how fresh? how many SSH / OpenVPN sessions?
+ *                  When present, IT is the source of truth.
  *   file_details : every status file candidate — exists? readable?
  *                  which format (v3/v1)? how many sessions?
  *   mgmt_details : every management socket — did it answer? how
@@ -382,6 +473,56 @@ function online_count_map(): array
  * ------------------------------------------------------------ */
 function ovpn_session_diagnostics(): array
 {
+    /* ---- preferred source: unified online file (root collector) ---- */
+    $coll = prosn_read_online_file();
+    if ($coll !== null && is_array($coll['openvpn'] ?? null)) {
+        $uniq = [];
+        foreach ($coll['openvpn'] as $s) {
+            if (!is_array($s)) continue;
+            $u  = (string)($s['username'] ?? '');
+            if ($u === '') continue;
+            $ra = (string)($s['realaddr'] ?? ($s['ip'] ?? ''));
+            $uniq[$u . '|' . $ra] = ['username' => $u, 'ip' => (string)($s['ip'] ?? ''), 'realaddr' => $ra];
+        }
+        $uniq = array_values($uniq);
+
+        $matched = $unmatched = [];
+        foreach ($uniq as $s) {
+            $exists = function_exists('db_fetch_value')
+                ? (bool)db_fetch_value("SELECT 1 FROM users WHERE username = ?", 's', [$s['username']])
+                : false;
+            if ($exists) {
+                if (!in_array($s['username'], $matched, true)) $matched[] = $s['username'];
+            } else {
+                if (!in_array($s['username'], $unmatched, true)) $unmatched[] = $s['username'];
+            }
+        }
+
+        /* unified client.ovpn remote vs unified server port (stale config) */
+        $clientRemote = '';
+        $cc = @file_get_contents('/var/www/html/p/openvpn/client.ovpn');
+        if ($cc && preg_match('/^\s*remote\s+(\S+)\s+([0-9]+)/m', $cc, $cm)) {
+            $clientRemote = $cm[1] . ':' . $cm[2];
+        }
+        $serverPort = '';
+        $sc = sx('/usr/bin/cat /etc/openvpn/server/prosn.conf');
+        if ($sc && preg_match('/^\s*port\s+([0-9]+)/m', $sc, $sm)) $serverPort = $sm[1];
+
+        return [
+            'status_files'  => ['/var/log/openvpn/status.log'],
+            'file_details'  => [],
+            'mgmt_details'  => [],
+            'sessions'      => count($uniq),
+            'matched'       => $matched,
+            'unmatched'     => $unmatched,
+            'client_ovpn'   => is_file('/var/www/html/p/openvpn/client.ovpn'),
+            'client_remote' => $clientRemote,
+            'server_port'   => $serverPort,
+            'collector'     => prosn_collector_info($coll),
+        ];
+    }
+
+    /* ---- fallback: legacy direct probing (collector not installed yet) ---- */
     $src = prosn_ovpn_sources();
 
     $all         = [];
@@ -392,7 +533,7 @@ function ovpn_session_diagnostics(): array
         $sess   = $data !== '' ? prosn_parse_ovpn_sessions($data) : [];
         $format = '';
         if ($data !== '') {
-            if (strpos($data, 'CLIENT_LIST,') !== false) $format = 'v3';
+            if (strpos($data, 'CLIENT_LIST') !== false) $format = 'v3';
             elseif (strpos($data, 'OpenVPN CLIENT LIST') !== false) $format = 'v1';
             else $format = 'unknown';
         }
@@ -459,6 +600,7 @@ function ovpn_session_diagnostics(): array
         'client_ovpn'   => is_file('/var/www/html/p/openvpn/client.ovpn'),
         'client_remote' => $clientRemote,
         'server_port'   => $serverPort,
+        'collector'     => prosn_collector_info(),
     ];
 }
 

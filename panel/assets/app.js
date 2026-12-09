@@ -211,12 +211,26 @@
     post({ action: 'online' }).then(r => {
       if (!r.ok) { body.innerHTML = '<tr><td colspan="4" class="text-center text-danger py-3">' + (r.error || 'خطا') + '</td></tr>'; if (diagEl) diagEl.innerHTML = ''; return; }
       body.innerHTML = r.users.length ? r.users.map((o, i) =>
-        '<tr><td>' + (i + 1) + '</td><td class="fw-bold">' + o.username + '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td></tr>'
+        '<tr><td>' + (i + 1) + '</td><td class="fw-bold">' + o.username +
+          (o.proto === 'openvpn'
+            ? ' <span class="badge bg-primary">OpenVPN</span>'
+            : ' <span class="badge bg-secondary">SSH</span>') +
+          '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td></tr>'
       ).join('') : '<tr><td colspan="4" class="text-center text-muted py-3">هیچ کاربری آنلاین نیست</td></tr>';
       /* OpenVPN diagnostics: per-file + per-socket detail, matched panel
        * usernames vs foreign certificate CNs, port-mismatch warning */
       if (!diagEl) return;
       const d = r.diag || {};
+      /* unified online file (root collector) — the source of truth:
+       * present -> show its freshness + per-protocol counts;
+       * missing -> tell the admin to run the installer once */
+      const col = d.collector || null;
+      const colLine = col && col.present
+        ? '<div class="mt-1">منبع آنلاین: فایل یکپارچه <code dir="ltr">' + (col.path || '/var/lib/prosn/online.json') + '</code> — ' +
+          'به‌روزرسانی <b>' + (col.age != null ? col.age : '؟') + '</b> ثانیه پیش' +
+          (col.generated ? ' (' + col.generated + ')' : '') +
+          ' | SSH: <b>' + (col.ssh || 0) + '</b> | OpenVPN: <b>' + (col.openvpn || 0) + '</b></div>'
+        : '<div class="text-warning mt-1">فایل یکپارچه آنلاین (<code dir="ltr">/var/lib/prosn/online.json</code>) هنوز ساخته نشده — پنل به روش قدیمی (sudo) می‌خواند. نصب‌کننده را یک بار اجرا کنید تا کولکتور root نصب شود:<br><code dir="ltr">bash <(curl -Ls https://raw.githubusercontent.com/skygold68/ProsnPanel/main/install.sh --ipv4)</code></div>';
       const portWarn = (() => {
         if (!d.client_remote || !d.server_port) return '';
         const rp = (String(d.client_remote).match(/:(\d+)$/) || [])[1];
@@ -225,7 +239,7 @@
         return '';
       })();
       if (d.sessions || 0) {
-        let h = '<div>OpenVPN: <b>' + d.sessions + '</b> نشست فعال';
+        let h = colLine + '<div>OpenVPN: <b>' + d.sessions + '</b> نشست فعال';
         if (d.matched && d.matched.length) h += ' | کاربر پنل آنلاین: <b class="text-success">' + d.matched.join(', ') + '</b>';
         if (d.unmatched && d.unmatched.length) h += ' | نام گواهی خارجی (کاربر پنل نیست): <b class="text-danger">' + d.unmatched.join(', ') + '</b>';
         h += '</div>' + portWarn;
@@ -236,12 +250,12 @@
         return;
       }
       if (!d.status_files || !d.status_files.length) {
-        let h0 = '<div class="text-danger">OpenVPN: هیچ فایل status یا سوکت مدیریت پیدا نشد — سرور OpenVPN در حال اجرا نیست. اگر OpenVPN جداگانه نصب کرده‌اید از منوی prosn گزینه 13 (Install OpenVPN) را اجرا کنید؛ پنل هر سرور موجودی را خودکار متصل می‌کند.</div>' + portWarn;
+        let h0 = colLine + '<div class="text-danger">OpenVPN: هیچ فایل status یا سوکت مدیریت پیدا نشد — سرور OpenVPN در حال اجرا نیست. اگر OpenVPN جداگانه نصب کرده‌اید از منوی prosn گزینه 13 (Install OpenVPN) را اجرا کنید؛ پنل هر سرور موجودی را خودکار متصل می‌کند.</div>' + portWarn;
         diagEl.innerHTML = h0;
         return;
       }
       {
-        let h = '<div class="text-muted">OpenVPN: هیچ نشست فعالی پیدا نشد.</div>';
+        let h = colLine + '<div class="text-muted">OpenVPN: هیچ نشست فعالی پیدا نشد.</div>';
         const fd = d.file_details || [];
         if (fd.length) {
           h += '<div class="mt-1">';
