@@ -1,3 +1,0 @@
-line1: red='\033[0;31m'
-line2: IFS=$(printf '\t')
-line3: php="\t" str
