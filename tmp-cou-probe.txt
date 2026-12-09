@@ -1,0 +1,6 @@
+L1-plain-quotes: DBNAME="prosn"
+L2-single-bslash: grep -q '^net\.ipv4\.ip_forward=1' file
+L3-printf-newline: printf '%s\n' val
+L4-bslash-quote: gsub(/\"/,\"\",$2)
+L5-two-bslash: \\. double
+L6-plain-quote-in-sq: printf 'push "redirect"\n'
