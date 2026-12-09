@@ -1,202 +1,384 @@
 #!/bin/bash
 # ============================================================
-#  ProSn Panel | unified online-status collector (root)
-#  کولکتور یکپارچه وضعیت آنلاین — اجرا با root، هر دقیقه
+#  ProSn Panel | unified online-status collector (root)   v2
+#  کولکتور یکپارچه وضعیت آنلاین — اجرا با root، هر ۱۰ ثانیه
 #
-#  Collects EVERY live session on this machine — SSH and OpenVPN
-#  (every OpenVPN server config present, unified ProSn server and
-#  self-installed ones alike) — and writes ONE json file:
+#  Collects EVERY live session on this machine — SSH (tunnel and
+#  PTY alike) and OpenVPN (every server config present, unified
+#  ProSn server and self-installed ones alike) — and writes ONE
+#  json file:
 #
 #      /var/lib/prosn/online.json     (root:www-data 640)
 #
-#  The panel (www-data) only READS this file.  It never needs
-#  lsof/who/status.log permissions again — this is the root fix
-#  for "online users are never shown": the web user could never
-#  be guaranteed those rights, root has them and hands over a
-#  ready-made list.
+#  The panel (www-data) only READS this file — it never needs
+#  lsof/who/status.log permissions.
 #
-#  Run by root cron every minute (installed by install.sh) and
-#  refreshed on demand by the panel via sudo when the file is
-#  older than 2 minutes.
+#  v2 changes:
+#    * SSH detection is now PORT-AGNOSTIC and multi-source:
+#        1. lsof over ALL established TCP sockets — every
+#           sshd/dropbear process owned by a real user is a live
+#           session (no-PTY tunnel clients included, any port)
+#        2. process-title join: OpenSSH titles every session
+#           "sshd: <user> [priv]" (monitor) / "sshd: <user>" (the
+#           unprivileged child) — users whose socket row only
+#           exists on the root monitor process are still found
+#           by joining the title username with the monitor's
+#           established-connection row
+#        3. `ss -tnp` fallback when lsof is missing
+#        4. `who` for classic PTY/console logins
+#    * every SSH entry carries "since" (epoch of process start =
+#      connected-since approximation)
+#    * first-connection activation runs HERE (root, every run):
+#      finishdate=2100-01-01 + days>0 -> startdate=today,
+#      finishdate=today+days (countdown of "زمان باقیمانده"
+#      starts with the FIRST connection, any protocol)
+#    * --loop mode: collect every 10 s (systemd service) — the
+#      dashboard refresh shows connect/disconnect live
 #
 #  Usage:
 #    prosn-online            collect + write the json file
 #    prosn-online --print    collect, write AND print the json
+#    prosn-online --loop     run forever, collect every 10 s
 # ============================================================
 
-# override for tests (production: root cron writes to /var/lib/prosn)
+# override for tests (production: root cron/systemd writes to /var/lib/prosn)
 OUT_DIR="${PROSN_ONLINE_DIR:-/var/lib/prosn}"
 OUT="$OUT_DIR/online.json"
-PRINT=0
-[ "${1:-}" = "--print" ] && PRINT=1
+LOOP_INTERVAL="${PROSN_ONLINE_INTERVAL:-10}"
 
 num() { printf '%s' "$1" | tr -dc '0-9'; }
 # user names / cert CNs: keep safe chars, everything else becomes '_'
 clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
-json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+json_str() { printf '%s' "$1" | sed -e 's/\\\\/\\\\\\\\/g' -e 's/"/\\\\"/g'; }
 
-SSH_PORT=22
-DROP_PORT=""
-if command -v mysql >/dev/null 2>&1; then
-    SSH_PORT=$(num "$(mysql -N prosn -e "SELECT sshport FROM setting WHERE id=1;" 2>/dev/null)")
-    DROP_PORT=$(num "$(mysql -N prosn -e "SELECT dropbearport FROM setting WHERE id=1;" 2>/dev/null)")
-fi
-[ -z "$SSH_PORT" ] && SSH_PORT=22
-
-LSOF=$(command -v lsof 2>/dev/null)
-
-# ------------------------------------------------------------
-# SSH sessions
-#   every authenticated tunnel/shell session is an sshd (or
-#   dropbear) process OWNED by the user -> the user's
-#   ESTABLISHED sockets on the SSH/dropbear ports = live logins.
-#   Plus `who` for classic PTY sessions (some servers only).
-# ------------------------------------------------------------
-declare -A SEEN_SSH
-SSH_ITEMS=()
-
-add_ssh() {   # <user> <ip> <pid>
-    local u ip pid key
-    u=$(clean "$1"); ip="$2"; pid="$3"
-    [ -n "$u" ] || return 0
-    case "$u" in root|ROOT|reboot|wtmp) return 0 ;; esac
-    key="$u|$ip"
-    [ -n "${SEEN_SSH[$key]:-}" ] && return 0
-    SEEN_SSH[$key]=1
-    SSH_ITEMS+=('{"proto":"ssh","username":"'"$(json_str "$u")"'","ip":"'"$(json_str "$ip")"'","pid":"'"$(json_str "$pid")"'"}')
+# remote client IP from an lsof NAME "local:port->remote:port"
+# (handles IPv4 and [IPv6])
+remote_ip_of() {
+    local r
+    case "$1" in *"->"*) ;; *) return ;; esac
+    r="${1#*->}"                       # remote side of the connection
+    case "$r" in
+        '['*)  r="${r%]:*}"; r="${r#'['}" ;;   # [v6]:port -> v6
+        *)     r="${r%:*}" ;;                 # v4:port -> v4
+    esac
+    printf '%s' "$r"
 }
 
-if [ -n "$LSOF" ]; then
-    for P in "$SSH_PORT" "$DROP_PORT"; do
-        [ -n "$P" ] && [ "$P" != "0" ] || continue
-        while read -r -a F; do
+LSOF=$(command -v lsof 2>/dev/null)
+SSBIN=$(command -v ss 2>/dev/null)
+
+# ------------------------------------------------------------
+# one collect pass: fills SSH_ITEMS / OVPN_ITEMS and writes the file
+# ------------------------------------------------------------
+collect_once() {
+    # fresh pid->ip map every pass (loop mode must never reuse stale data)
+    unset LSOF_PID_IP
+    declare -A LSOF_PID_IP=()
+
+    local SSH_PORT=22 DROP_PORT=""
+    if command -v mysql >/dev/null 2>&1; then
+        SSH_PORT=$(num "$(mysql -N prosn -e "SELECT sshport FROM setting WHERE id=1;" 2>/dev/null)")
+        DROP_PORT=$(num "$(mysql -N prosn -e "SELECT dropbearport FROM setting WHERE id=1;" 2>/dev/null)")
+    fi
+    [ -z "$SSH_PORT" ] && SSH_PORT=22
+
+    local SEEN_SSH
+    declare -A SEEN_SSH
+    SSH_ITEMS=()
+    OVPN_ITEMS=()
+
+    add_ssh() {   # <user> <ip> <pid> <since>
+        local u ip pid since key
+        u=$(clean "$1"); ip="$2"; pid="$3"; since="$4"
+        [ -n "$u" ] || return 0
+        case "$u" in root|ROOT|reboot|wtmp) return 0 ;; esac
+        key="$u|$ip"
+        [ -n "${SEEN_SSH[$key]:-}" ] && return 0
+        SEEN_SSH[$key]=1
+        SSH_ITEMS+=('{"proto":"ssh","username":"'"$(json_str "$u")"'","ip":"'"$(json_str "$ip")"'","pid":"'"$(json_str "$pid")"'","since":"'"$(json_str "$since")"'"}')
+    }
+
+    # ------------------------------------------------------------
+    # SSH — source 1: lsof over ALL established TCP sockets.
+    # Every authenticated session has an sshd (or dropbear) process
+    # owned by the user; tunnel clients (no PTY, ForceCommand) never
+    # appear in `who`, but their TCP connection is always here — on
+    # ANY port (DB sshport, dropbearport or a manually changed one).
+    # ------------------------------------------------------------
+    local PNAME OWNER NAME IP PID LS
+    local -a LSOF_ROWS=()
+    if [ -n "$LSOF" ]; then
+        while IFS= read -r LINE; do
+            [ -n "$LINE" ] || continue
+            read -r -a F <<< "$LINE"
             [ "${#F[@]}" -ge 9 ] || continue
             case "${F[0]}" in sshd*|dropbear*) ;; *) continue ;; esac
+            # pid -> remote ip map (root monitor rows too, for the
+            # process-title join below)
+            IP=$(remote_ip_of "${F[8]}")
+            LSOF_PID_IP["${F[1]}"]="$IP"
+            LSOF_ROWS+=("$LINE")
+        done < <("$LSOF" -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null)
+
+        # user-owned rows = direct sessions
+        for LINE in "${LSOF_ROWS[@]}"; do
+            read -r -a F <<< "$LINE"
             OWNER="${F[2]}"
             [ -n "$OWNER" ] || continue
             case "$OWNER" in root|ROOT) continue ;; esac
-            NAME="${F[8]}"
-            IP="${NAME#*->}"
-            IP="${IP%:*}"
-            add_ssh "$OWNER" "$IP" "${F[1]}"
-        done < <("$LSOF" -nP -iTCP:"$P" -sTCP:ESTABLISHED 2>/dev/null)
-    done
-fi
+            case "${F[0]}" in sshd*|dropbear*) ;; *) continue ;; esac
+            IP=$(remote_ip_of "${F[8]}")
+            PID="${F[1]}"
+            LS=$(ps -o lstart= -p "$PID" 2>/dev/null)
+            [ -n "$LS" ] && LS=$(date -d "$LS" +%s 2>/dev/null)
+            add_ssh "$OWNER" "$IP" "$PID" "$LS"
+        done
+    fi
 
-# PTY/console logins (`who`) — covers edge cases lsof may miss
-while read -r LINE; do
-    [ -n "$LINE" ] || continue
-    U="${LINE%%[[:space:]]*}"
-    case "$U" in root|reboot|wtmp|"") continue ;; esac
-    IP=""
-    if [[ "$LINE" =~ \(([0-9A-Fa-f.:]+)\) ]]; then IP="${BASH_REMATCH[1]}"; fi
-    PID=$(pgrep -u "$U" -o 2>/dev/null | head -n1)
-    add_ssh "$U" "$IP" "$PID"
-done < <(who 2>/dev/null)
+    # ------------------------------------------------------------
+    # SSH — source 2: process-title join.
+    # OpenSSH titles every authenticated session:
+    #   "sshd: <user> [priv]"     (root monitor — owns the socket)
+    #   "sshd: <user>@pts/0"      (unprivileged session child)
+    #   "sshd: <user>"            (unprivileged, no PTY)
+    # When the user-owned child holds no socket row, the username
+    # is taken from the TITLE and the client IP from the monitor's
+    # (root) established-connection row.  sshd-session (OpenSSH
+    # >= 9.8) titles are matched as well.
+    # ------------------------------------------------------------
+    local TUSER TPID
+    while read -r TPID TUSER; do
+        [ -n "$TUSER" ] || continue
+        case "$TUSER" in root|ROOT|reboot|wtmp) continue ;; esac
+        IP="${LSOF_PID_IP[$TPID]:-}"
+        add_ssh "$TUSER" "$IP" "$TPID" ""
+    done < <(ps -eo pid=,args= 2>/dev/null | awk '
+        $0 ~ /(^|[\/ ])sshd(-session)?: / {
+            # "sshd: <user> [priv]" / "sshd: <user>@pts/N" / "sshd: <user>"
+            u = $0
+            sub(/^[^:]*:[[:space:]]*/, "", u)
+            sub(/[[:space:]].*$/, "", u)
+            # drop the @notty/@pts suffix
+            sub(/@.*$/, "", u)
+            if (u != "" && u !~ /^\[/) print $1, u
+        }')
 
-# ------------------------------------------------------------
-# OpenVPN sessions — EVERY status file on this machine:
-#   common defaults + the `status <path>` directive of every
-#   server config in /etc/openvpn + `--status` of running
-#   processes.  BOTH formats parsed:
-#     v3 (status-version 3): TAB-separated CLIENT_LIST rows
-#     v1 (legacy)          : comma-separated "Common Name" rows
-#   When NO file yields sessions: live `status 3` query on every
-#   management socket declared in the configs.
-# ------------------------------------------------------------
-OVPN_ITEMS=()
+    # ------------------------------------------------------------
+    # SSH — source 3: ss fallback when lsof is NOT installed.
+    # ss -H -tnp shows the owning process of every established
+    # socket (root sees all); the user comes from the process owner.
+    # ------------------------------------------------------------
+    if [ -z "$LSOF" ] && [ -n "$SSBIN" ]; then
+        while IFS= read -r LINE; do
+            case "$LINE" in *'sshd'*|*dropbear*) ;; *) continue ;; esac
+            PID=$(printf '%s' "$LINE" | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n1)
+            [ -n "$PID" ] || continue
+            PNAME=$(ps -o comm= -p "$PID" 2>/dev/null)
+            case "$PNAME" in sshd*|dropbear*) ;; *) continue ;; esac
+            OWNER=$(ps -o user= -p "$PID" 2>/dev/null | tr -d ' ')
+            case "$OWNER" in root|ROOT|"") continue ;; esac
+            ADDR=$(printf '%s' "$LINE" | awk '{for (i=4;i<=5;i++) if ($i ~ /->/ || $i ~ /:/) {print $i; exit}}')
+            IP=$(remote_ip_of "$ADDR")
+            add_ssh "$OWNER" "$IP" "$PID" ""
+        done < <("$SSBIN" -H -tnp state established 2>/dev/null)
+        # title join for ss-only systems (root monitors own the socket)
+        while read -r TPID TUSER; do
+            [ -n "$TUSER" ] || continue
+            case "$TUSER" in root|ROOT|reboot|wtmp) continue ;; esac
+            IP="${LSOF_PID_IP[$TPID]:-}"
+            add_ssh "$TUSER" "$IP" "$TPID" ""
+        done < <(ps -eo pid=,args= 2>/dev/null | awk '
+            $0 ~ /(^|[\/ ])sshd(-session)?: / {
+                u = $0
+                sub(/^[^:]*:[[:space:]]*/, "", u)
+                sub(/[[:space:]].*$/, "", u)
+                sub(/@.*$/, "", u)
+                if (u != "" && u !~ /^\[/) print $1, u
+            }' | while read -r TPID TU; do
+                OWNER=$(ps -o user= -p "$TPID" 2>/dev/null | tr -d ' ')
+                case "$OWNER" in root|ROOT|"") printf '%s %s\n' "$TPID" "$TU" ;; esac
+            done)
+    fi
 
-# one parser for both formats — stdin is normalized (TAB -> comma)
-parse_ovpn_stream() {
-    awk -F',' '
-    $1=="CLIENT_LIST" && $2 != "" {
-        ip=$3; sub(/:[0-9]+$/, "", ip)
-        since=($8 ~ /^[0-9]+$/) ? $8 : ""
-        print "C\t" $2 "\t" $3 "\t" $4 "\t" since
-        next
+    # dedup: an empty-ip entry is dropped when the username is already
+    # present with a real ip (title-join found the monitor socket; the
+    # child row adds nothing)
+    if [ "${#SSH_ITEMS[@]}" -gt 0 ]; then
+        local -a DEDUP=()
+        local HAVE_WITH_IP
+        declare -A HAVE_WITH_IP=()
+        for LINE in "${SSH_ITEMS[@]}"; do
+            U=$(printf '%s' "$LINE" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')
+            I2=$(printf '%s' "$LINE" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p')
+            [ -n "$I2" ] && HAVE_WITH_IP["$U"]=1
+        done
+        for LINE in "${SSH_ITEMS[@]}"; do
+            U=$(printf '%s' "$LINE" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')
+            I2=$(printf '%s' "$LINE" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p')
+            if [ -z "$I2" ] && [ -n "${HAVE_WITH_IP[$U]:-}" ]; then continue; fi
+            DEDUP+=("$LINE")
+        done
+        SSH_ITEMS=("${DEDUP[@]}")
+    fi
+
+    # PTY/console logins (`who`) — covers edge cases lsof/ss may miss
+    while read -r LINE; do
+        [ -n "$LINE" ] || continue
+        U="${LINE%%[[:space:]]*}"
+        case "$U" in root|reboot|wtmp|"") continue ;; esac
+        IP=""
+        if [[ "$LINE" =~ \(([0-9A-Fa-f.:]+)\) ]]; then IP="${BASH_REMATCH[1]}"; fi
+        PID=$(pgrep -u "$U" -o 2>/dev/null | head -n1)
+        add_ssh "$U" "$IP" "$PID" ""
+    done < <(who 2>/dev/null)
+
+    # ------------------------------------------------------------
+    # OpenVPN sessions — EVERY status file on this machine:
+    #   common defaults + the `status <path>` directive of every
+    #   server config in /etc/openvpn + `--status` of running
+    #   processes.  BOTH formats parsed:
+    #     v3 (status-version 3): TAB-separated CLIENT_LIST rows
+    #     v1 (legacy)          : comma-separated "Common Name" rows
+    #   When NO file yields sessions: live `status 3` query on every
+    #   management socket declared in the configs.
+    # ------------------------------------------------------------
+
+    # one parser for both formats — stdin is normalized (TAB -> comma)
+    parse_ovpn_stream() {
+        awk -F',' '
+        $1=="CLIENT_LIST" && $2 != "" {
+            since=($8 ~ /^[0-9]+$/) ? $8 : ""
+            print "C\t" $2 "\t" $3 "\t" $4 "\t" since
+            next
+        }
+        index($0, "OpenVPN CLIENT LIST") == 1 { v1=1; next }
+        v1 && $0 ~ /^Updated/ { next }
+        v1 && $0 ~ /^Common Name,/ { next }
+        v1 && $0 ~ /^(ROUTING TABLE|GLOBAL STATS|END)/ { v1=0; next }
+        v1 && $1 != "" && $2 != "" && $2 ~ /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?$/ {
+            print "C\t" $1 "\t" $2 "\t" $3 "\t"
+        }'
     }
-    index($0, "OpenVPN CLIENT LIST") == 1 { v1=1; next }
-    v1 && $0 ~ /^Updated/ { next }
-    v1 && $0 ~ /^Common Name,/ { next }
-    v1 && $0 ~ /^(ROUTING TABLE|GLOBAL STATS|END)/ { v1=0; next }
-    v1 && $1 != "" && $2 != "" && $2 ~ /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?$/ {
-        print "C\t" $1 "\t" $2 "\t" $3 "\t"
-    }'
-}
 
-add_ovpn() {   # <cn> <realaddr> <virtual> <since_t>
-    local cn ra virt since ip
-    cn=$(clean "$1"); ra="$2"; virt="$3"; since="$4"
-    [ -n "$cn" ] || return 0
-    ip="${ra%:*}"
-    OVPN_ITEMS+=('{"proto":"openvpn","username":"'"$(json_str "$cn")"'","ip":"'"$(json_str "$ip")"'","realaddr":"'"$(json_str "$ra")"'","virtual":"'"$(json_str "$virt")"'","since":"'"$(json_str "$since")"'"}')
-}
+    add_ovpn() {   # <cn> <realaddr> <virtual> <since_t>
+        local cn ra virt since ip
+        cn=$(clean "$1"); ra="$2"; virt="$3"; since="$4"
+        [ -n "$cn" ] || return 0
+        ip="${ra%:*}"
+        OVPN_ITEMS+=('{"proto":"openvpn","username":"'"$(json_str "$cn")"'","ip":"'"$(json_str "$ip")"'","realaddr":"'"$(json_str "$ra")"'","virtual":"'"$(json_str "$virt")"'","since":"'"$(json_str "$since")"'"}')
+    }
 
-STATUS_FILES=""
-add_status() {
-    [ -f "$1" ] || return 0
-    case " $STATUS_FILES " in *" $1 "*) return ;; esac
-    STATUS_FILES="$STATUS_FILES $1"
-}
-add_status /var/log/openvpn/status.log
-add_status /var/log/openvpn/openvpn-status.log
-add_status /etc/openvpn/openvpn-status.log
-for CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
-    [ -f "$CONF" ] || continue
-    ST=$(awk '$1=="status"{gsub(/"/,"",$2); print $2; exit}' "$CONF" 2>/dev/null)
-    [ -n "$ST" ] && add_status "$ST"
-done
-while read -r CL; do
-    [ -n "$CL" ] || continue
-    ST=$(printf '%s' "$CL" | sed -n 's/.*--status[= ]"*\([^ "]*\)"*.*/\1/p')
-    [ -n "$ST" ] && add_status "$ST"
-done < <(ps -eo args 2>/dev/null | grep -i '[o]penvpn')
-
-for SF in $STATUS_FILES; do
-    while IFS=$'\t' read -r TAG CN RA VIRT SINCE; do
-        [ "$TAG" = "C" ] || continue
-        add_ovpn "$CN" "$RA" "$VIRT" "$SINCE"
-    done < <(tr '\t' ',' < "$SF" 2>/dev/null | parse_ovpn_stream)
-done
-
-# management-socket fallback: only when the status files had nothing
-if [ "${#OVPN_ITEMS[@]}" -eq 0 ]; then
+    local STATUS_FILES="" CONF ST CL SF
+    add_status() {
+        [ -f "$1" ] || return 0
+        case " $STATUS_FILES " in *" $1 "*) return ;; esac
+        STATUS_FILES="$STATUS_FILES $1"
+    }
+    add_status /var/log/openvpn/status.log
+    add_status /var/log/openvpn/openvpn-status.log
+    add_status /etc/openvpn/openvpn-status.log
     for CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
         [ -f "$CONF" ] || continue
-        MP=$(awk '$1=="management"{print $3; exit}' "$CONF" 2>/dev/null)
-        case "$MP" in ''|*[!0-9]*) continue ;; esac
-        MOUT=$(timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$MP && printf 'status 3\nquit\n' >&3 && timeout 2 cat <&3" 2>/dev/null)
-        [ -n "$MOUT" ] || continue
+        ST=$(awk '$1=="status"{gsub(/"/,"",$2); print $2; exit}' "$CONF" 2>/dev/null)
+        [ -n "$ST" ] && add_status "$ST"
+    done
+    while read -r CL; do
+        [ -n "$CL" ] || continue
+        ST=$(printf '%s' "$CL" | sed -n 's/.*--status[= ]"*\([^ "]*\)"*.*/\1/p')
+        [ -n "$ST" ] && add_status "$ST"
+    done < <(ps -eo args 2>/dev/null | grep -i '[o]penvpn')
+
+    for SF in $STATUS_FILES; do
         while IFS=$'\t' read -r TAG CN RA VIRT SINCE; do
             [ "$TAG" = "C" ] || continue
             add_ovpn "$CN" "$RA" "$VIRT" "$SINCE"
-        done < <(printf '%s' "$MOUT" | tr '\t' ',' | parse_ovpn_stream)
+        done < <(tr '\t' ',' < "$SF" 2>/dev/null | parse_ovpn_stream)
     done
-fi
 
-# ------------------------------------------------------------
-# write the unified file (atomic replace, www-data readable)
-# ------------------------------------------------------------
-mkdir -p "$OUT_DIR"
-chown root:www-data "$OUT_DIR" 2>/dev/null
-chmod 750 "$OUT_DIR" 2>/dev/null
+    # management-socket fallback: only when the status files had nothing
+    if [ "${#OVPN_ITEMS[@]}" -eq 0 ]; then
+        local MP MOUT
+        for CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
+            [ -f "$CONF" ] || continue
+            MP=$(awk '$1=="management"{print $3; exit}' "$CONF" 2>/dev/null)
+            case "$MP" in ''|*[!0-9]*) continue ;; esac
+            MOUT=$(timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$MP && printf 'status 3\nquit\n' >&3 && timeout 2 cat <&3" 2>/dev/null)
+            [ -n "$MOUT" ] || continue
+            while IFS=$'\t' read -r TAG CN RA VIRT SINCE; do
+                [ "$TAG" = "C" ] || continue
+                add_ovpn "$CN" "$RA" "$VIRT" "$SINCE"
+            done < <(printf '%s' "$MOUT" | tr '\t' ',' | parse_ovpn_stream)
+        done
+    fi
 
-NOW=$(date +%s)
-GEN=$(date '+%F %T')
-SSH_JOIN=$(IFS=,; printf '%s' "${SSH_ITEMS[*]:-}")
-OVPN_JOIN=$(IFS=,; printf '%s' "${OVPN_ITEMS[*]:-}")
-ALL_ITEMS=()
-[ "${#SSH_ITEMS[@]}" -gt 0 ] && ALL_ITEMS+=("${SSH_ITEMS[@]}")
-[ "${#OVPN_ITEMS[@]}" -gt 0 ] && ALL_ITEMS+=("${OVPN_ITEMS[@]}")
-ALL_JOIN=$(IFS=,; printf '%s' "${ALL_ITEMS[*]:-}")
+    # ------------------------------------------------------------
+    # write the unified file (atomic replace, www-data readable)
+    # ------------------------------------------------------------
+    mkdir -p "$OUT_DIR"
+    chown root:www-data "$OUT_DIR" 2>/dev/null
+    chmod 750 "$OUT_DIR" 2>/dev/null
 
-JSON="{\"updated\":${NOW},\"generated\":\"${GEN}\",\"ssh\":[${SSH_JOIN}],\"openvpn\":[${OVPN_JOIN}],\"users\":[${ALL_JOIN}]}"
+    local NOW GEN SSH_JOIN OVPN_JOIN ALL_JOIN
+    NOW=$(date +%s)
+    GEN=$(date '+%F %T')
+    SSH_JOIN=$(IFS=,; printf '%s' "${SSH_ITEMS[*]:-}")
+    OVPN_JOIN=$(IFS=,; printf '%s' "${OVPN_ITEMS[*]:-}")
+    ALL_ITEMS=()
+    [ "${#SSH_ITEMS[@]}" -gt 0 ] && ALL_ITEMS+=("${SSH_ITEMS[@]}")
+    [ "${#OVPN_ITEMS[@]}" -gt 0 ] && ALL_ITEMS+=("${OVPN_ITEMS[@]}")
+    ALL_JOIN=$(IFS=,; printf '%s' "${ALL_ITEMS[*]:-}")
 
-TMP="$OUT.tmp.$$"
-printf '%s\n' "$JSON" > "$TMP"
-chown root:www-data "$TMP" 2>/dev/null
-chmod 640 "$TMP" 2>/dev/null
-mv -f "$TMP" "$OUT"
+    JSON="{\"updated\":${NOW},\"generated\":\"${GEN}\",\"ssh\":[${SSH_JOIN}],\"openvpn\":[${OVPN_JOIN}],\"users\":[${ALL_JOIN}]}"
 
-[ "$PRINT" = "1" ] && cat "$OUT"
+    local TMP="$OUT.tmp.$$"
+    printf '%s\n' "$JSON" > "$TMP"
+    chown root:www-data "$TMP" 2>/dev/null
+    chmod 640 "$TMP" 2>/dev/null
+    mv -f "$TMP" "$OUT"
+
+    # ------------------------------------------------------------
+    # first-connection activation (root, every pass, any protocol):
+    # a "start on first connect" user (startdate NULL + finishdate
+    # 2100-01-01) who is ONLINE NOW starts the subscription HERE —
+    # «زمان باقیمانده» starts counting at the first connection.
+    # ------------------------------------------------------------
+    if [ -n "$ALL_JOIN" ] && command -v mysql >/dev/null 2>&1; then
+        local NAMES=""
+        for S in "${ALL_ITEMS[@]}"; do
+            N=$(clean "$(printf '%s' "$S" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')")
+            case "$N" in ''|root) continue ;; esac
+            NAMES="${NAMES:+$NAMES }$N"
+        done
+        if [ -n "$NAMES" ]; then
+            local IN="" U
+            for U in $(printf '%s\n' "$NAMES" | tr ' ' '\n' | awk '!s[$0]++'); do
+                IN="${IN:+$IN,}'$U'"
+            done
+            [ -n "$IN" ] && /usr/bin/mysql prosn >/dev/null 2>&1 << SQLEOF
+UPDATE users SET startdate=CURDATE(), finishdate=DATE_ADD(CURDATE(), INTERVAL days DAY)
+ WHERE enable='true' AND startdate IS NULL AND finishdate='2100-01-01' AND days>0 AND username IN ($IN);
+UPDATE users SET startdate=CURDATE(), finishdate=NULL
+ WHERE enable='true' AND startdate IS NULL AND finishdate='2100-01-01' AND IFNULL(days,0)=0 AND username IN ($IN);
+UPDATE users SET lastonline=NOW() WHERE username IN ($IN);
+SQLEOF
+        fi
+    fi
+}
+
+declare -A LSOF_PID_IP
+case "${1:-}" in
+    --loop)
+        while :; do
+            collect_once
+            sleep "$LOOP_INTERVAL"
+        done
+        ;;
+    --print)
+        collect_once
+        cat "$OUT"
+        ;;
+    *)
+        collect_once
+        ;;
+esac
 exit 0
