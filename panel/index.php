@@ -242,7 +242,7 @@ $serverIp = server_ip();
             <td><code class="user-pass" data-pass="<?= htmlspecialchars($u['password']) ?>">••••••</code></td>
             <td class="small"><?= htmlspecialchars($u['mobile']) ?><br><span class="text-muted"><?= htmlspecialchars($u['email']) ?></span><br><span class="badge bg-light text-dark border">معرف: <?= htmlspecialchars((string)($u['referral'] ?? '') ?: '—') ?></span></td>
             <td class="small rem-cell <?= $remCls ?>" title="<?= htmlspecialchars($remTitle) ?>"><?= htmlspecialchars($remTxt) ?></td>
-            <td>
+            <td class="td-traffic">
               <div class="small mb-1">
                 <?= number_format($usedMB / 1024, 2) ?> GB
                 <?= $limitMB > 0 ? '/ ' . number_format($limitMB / 1024, 2) . ' GB' : '/ <span class="badge bg-info text-dark">نامحدود</span>' ?>
@@ -251,8 +251,8 @@ $serverIp = server_ip();
                 <div class="progress-bar <?= $pct > 90 ? 'bg-danger' : ($pct > 70 ? 'bg-warning' : 'bg-primary') ?>" style="width:<?= $pct ?>%"></div>
               </div>
             </td>
-            <td><span class="badge <?= $overOnline ? 'bg-danger' : 'bg-light text-dark border' ?>"><?= $onlineNow ?> / <?= $multi ?></span></td>
-            <td><span class="badge bg-<?= $badge ?>"><?= $statusTxt === 'Active' ? 'فعال' : ($statusTxt === 'Expired' ? 'منقضی' : 'غیرفعال') ?></span></td>
+            <td><span class="badge online-badge <?= $overOnline ? 'bg-danger' : 'bg-light text-dark border' ?>"><?= $onlineNow ?> / <?= $multi ?></span></td>
+            <td><span class="badge status-badge bg-<?= $badge ?>"><?= $statusTxt === 'Active' ? 'فعال' : ($statusTxt === 'Expired' ? 'منقضی' : 'غیرفعال') ?></span></td>
             <td>
               <div class="d-flex gap-1 op-buttons">
                 <button class="btn btn-sm btn-outline-primary op-edit"    title="ویرایش"><i class="bi bi-pencil-square"></i></button>
@@ -408,8 +408,8 @@ $serverIp = server_ip();
         <button class="btn-close" data-bs-dismiss="modal"></button></div>
       <div class="modal-body">
         <table class="table table-sm align-middle mb-0">
-          <thead class="table-light"><tr><th>#</th><th>نام کاربری</th><th>IP</th><th>PID</th></tr></thead>
-          <tbody id="onlineBody"><tr><td colspan="4" class="text-center text-muted py-3">در حال دریافت...</td></tr></tbody>
+          <thead class="table-light"><tr><th>#</th><th>نام کاربری</th><th>IP</th><th>PID</th><th>مدت اتصال</th></tr></thead>
+          <tbody id="onlineBody"><tr><td colspan="5" class="text-center text-muted py-3">در حال دریافت...</td></tr></tbody>
         </table>
       </div>
     </div>
