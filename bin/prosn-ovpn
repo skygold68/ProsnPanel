@@ -12,6 +12,7 @@
 #    prosn-ovpn install [port] [dns]   install server + PKI + client.ovpn
 #    prosn-ovpn sync                   apply port/DNS from the panel DB (full config refresh)
 #    prosn-ovpn rebuild                rebuild client.ovpn only
+#    prosn-ovpn status                 show status files + live sessions (diagnostics)
 #    prosn-ovpn remove                 uninstall completely
 # ============================================================
 
@@ -147,7 +148,7 @@ if [ -z "$LIMIT" ]; then
     exit 1
 fi
 [ "$LIMIT" -lt 1 ] && LIMIT=1
-CNT=$(awk -F',' -v cn="$common_name" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}' /var/log/openvpn/status.log 2>/dev/null)
+CNT=$(tr '\t' ',' < /var/log/openvpn/status.log 2>/dev/null | awk -F',' -v cn="$common_name" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}')
 if [ "${CNT:-0}" -ge "$LIMIT" ]; then
     echo "$(date '+%F %T') DENY cn=$common_name limit=$LIMIT active=${CNT:-0}" >> /var/log/openvpn/limit.log 2>/dev/null
     exit 1
@@ -309,6 +310,56 @@ cmd_sync() {
     echo "OpenVPN synced: port=$PORT dns=$DNS (config refreshed + NAT verified)"
 }
 
+cmd_status() {
+    echo "== OpenVPN status diagnostics (ProSn) =="
+    echo ""
+    local FILES="/var/log/openvpn/status.log /var/log/openvpn/openvpn-status.log /etc/openvpn/openvpn-status.log"
+    local CONF ST TOTAL=0
+    for CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
+        [ -f "$CONF" ] || continue
+        ST=$(awk '$1=="status"{gsub(/"/,"",$2); print $2; exit}' "$CONF" 2>/dev/null)
+        [ -n "$ST" ] && FILES="$FILES $ST"
+        echo "config : $CONF"
+        echo "         port=$(awk '$1=="port"{print $2; exit}' "$CONF" 2>/dev/null)  status-file=${ST:-<none>}  mgmt=$(awk '$1=="management"{print $3; exit}' "$CONF" 2>/dev/null)"
+    done
+    echo ""
+    local SF FOUND
+    for SF in $(printf '%s\n' $FILES | awk 'seen[$0]++==0'); do
+        if [ ! -f "$SF" ]; then
+            echo "status file (missing) : $SF"
+            continue
+        fi
+        echo "status file : $SF"
+        FOUND=$(tr '\t' ',' < "$SF" | awk -F',' '
+            $1=="CLIENT_LIST" && $2 != "" {
+                ip=$3; sub(/:[0-9]+$/, "", ip)
+                printf "    SESSION  user=%-20s real=%-24s virtual=%s\n", $2, ip, $4
+                n++
+            }
+            index($0, "OpenVPN CLIENT LIST") == 1 { v1=1; next }
+            v1 && $0 ~ /^Updated/ { next }
+            v1 && $0 ~ /^Common Name,/ { next }
+            v1 && $0 ~ /^(ROUTING TABLE|GLOBAL STATS|END)/ { v1=0; next }
+            v1 && $1 != "" && $2 != "" && $2 ~ /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?$/ {
+                ip=$2; sub(/:[0-9]+$/, "", ip)
+                printf "    SESSION  user=%-20s real=%-24s virtual=%s\n", $1, ip, $3
+                n++
+            }
+            END { print n + 0 }')
+        TOTAL=$((TOTAL + FOUND))
+    done
+    echo ""
+    echo "live sessions total: $TOTAL"
+    echo "unified online file:"
+    if [ -f /var/lib/prosn/online.json ] && command -v jq >/dev/null 2>&1; then
+        jq -c '{updated, generated, ssh: (.ssh|length), openvpn: (.openvpn|length)}' /var/lib/prosn/online.json 2>/dev/null || cat /var/lib/prosn/online.json
+    elif [ -f /var/lib/prosn/online.json ]; then
+        cat /var/lib/prosn/online.json
+    else
+        echo "  /var/lib/prosn/online.json not present yet - run: prosn-online"
+    fi
+}
+
 cmd_remove() {
     systemctl stop openvpn-server@prosn 2>/dev/null
     systemctl disable openvpn-server@prosn 2>/dev/null
@@ -323,6 +374,7 @@ case "${1:-}" in
     install) shift; cmd_install "$@" ;;
     sync)    cmd_sync ;;
     rebuild) rebuild_client && echo "client.ovpn rebuilt" ;;
+    status)  cmd_status ;;
     remove)  cmd_remove ;;
-    *) echo "Usage: prosn-ovpn install [port] [dns] | sync | rebuild | remove"; exit 1 ;;
+    *) echo "Usage: prosn-ovpn install [port] [dns] | sync | rebuild | status | remove"; exit 1 ;;
 esac

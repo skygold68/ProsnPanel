@@ -28,6 +28,16 @@ LSOF=$(command -v lsof 2>/dev/null)
 num() { printf '%s' "$1" | tr -dc '0-9'; }
 
 # ------------------------------------------------------------
+# 0. unified online-status file refresh (root collector).
+#    Writes /var/lib/prosn/online.json (SSH + OpenVPN sessions,
+#    www-data readable) which the panel reads instead of running
+#    privileged commands itself.  Every killusers.sh run refreshes
+#    it, so the file stays fresh even on installs whose dedicated
+#    cron line for prosn-online is missing.
+# ------------------------------------------------------------
+[ -x /usr/local/bin/prosn-online ] && /usr/local/bin/prosn-online >/dev/null 2>&1
+
+# ------------------------------------------------------------
 # 1. lock & kill: disabled OR expired OR over-limit users
 #    (enable='expired' is set by expire.php for finished accounts)
 # ------------------------------------------------------------
@@ -133,12 +143,14 @@ if command -v openvpn >/dev/null 2>&1; then
     done
 
     # 4a. invalid users that still hold OpenVPN sessions
+    #     (status-version 3 files are TAB-separated: tr '\t' ','
+    #     normalizes both v3 and legacy v1 files for awk)
     if [ -n "$BAD" ]; then
         echo "$BAD" | while read -r u; do
             [ -z "$u" ] && continue
             while IFS="$(printf '\t')" read -r mg st up; do
                 [ -n "$mg" ] || continue
-                awk -F',' -v cn="$u" '$1=="CLIENT_LIST" && $2==cn {f=1} END{exit !f}' "$st" 2>/dev/null && \
+                tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" '$1=="CLIENT_LIST" && $2==cn {f=1} END{exit !f}' && \
                     ovpn_kill "$mg" "$u"
             done < "$SRVLIST"
         done
@@ -152,10 +164,10 @@ if command -v openvpn >/dev/null 2>&1; then
         [ "$lim" -lt 1 ] && lim=1
         while IFS="$(printf '\t')" read -r mg st up; do
             [ -n "$mg" ] || continue
-            CNT=$(awk -F',' -v cn="$u" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}' "$st" 2>/dev/null)
+            CNT=$(tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" '$1=="CLIENT_LIST" && $2==cn {c++} END{print c+0}')
             if [ "${CNT:-0}" -gt "$lim" ]; then
-                awk -F',' -v cn="$u" -v keep="$lim" \
-                    '$1=="CLIENT_LIST" && $2==cn {c++; if (c>keep) print $3}' "$st" 2>/dev/null | \
+                tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" -v keep="$lim" \
+                    '$1=="CLIENT_LIST" && $2==cn {c++; if (c>keep) print $3}' | \
                     while read -r addr; do
                         [ -n "$addr" ] && ovpn_kill "$mg" "$addr"
                     done
@@ -168,7 +180,7 @@ if command -v openvpn >/dev/null 2>&1; then
     #     servers — cert-auth common names are NOT panel users by design.
     while IFS="$(printf '\t')" read -r mg st up; do
         [ "$up" = "1" ] || continue
-        awk -F',' '$1=="CLIENT_LIST" && $2 != "" {print $2}' "$st" 2>/dev/null | sort -u | \
+        tr '\t' ',' < "$st" 2>/dev/null | awk -F',' '$1=="CLIENT_LIST" && $2 != "" {print $2}' | sort -u | \
         while read -r gu; do
             [ -z "$gu" ] && continue
             inDB="$($MYSQL -e "SELECT 1 FROM users WHERE username = '$gu' LIMIT 1;" 2>/dev/null)"
