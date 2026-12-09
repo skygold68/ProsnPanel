@@ -372,9 +372,9 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
     elif ! grep -qE '^[[:space:]]*status[[:space:]]+\"?[^\"[:space:]#]+\"?[[:space:]]+1[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
         sed -i -E \
             -e 's|^([[:space:]]*status[[:space:]]+\"[^\"]+\")[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"])[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"]*)[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
             -e 's|^([[:space:]]*status[[:space:]]+\"[^\"]+\")[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"])[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"]*)[[:space:]]*$|\1 1|' \
             "$OVPN_CONF" 2>/dev/null
         CHANGED=1
     fi
