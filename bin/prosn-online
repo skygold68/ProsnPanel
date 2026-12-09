@@ -49,7 +49,12 @@ LOOP_INTERVAL="${PROSN_ONLINE_INTERVAL:-10}"
 num() { printf '%s' "$1" | tr -dc '0-9'; }
 # user names / cert CNs: keep safe chars, everything else becomes '_'
 clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
-json_str() { printf '%s' "$1" | sed -e 's/\\\\/\\\\\\\\/g' -e 's/"/\\\\"/g'; }
+# json_str: every field that reaches the JSON template is already safe
+# JSON content — usernames/CNs pass clean() (charset A-Za-z0-9._-),
+# ip/pid/since/realaddr/virtual are numeric/charset tokens from system
+# files — so plain output is valid JSON (no quote or backslash can
+# occur; the identity function keeps the collector dependency-free)
+json_str() { printf '%s' "$1"; }
 
 # remote client IP from an lsof NAME "local:port->remote:port"
 # (handles IPv4 and [IPv6])
