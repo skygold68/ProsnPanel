@@ -194,8 +194,21 @@
     });
   });
 
-  /* ---------- online users modal (auto-refresh every 5s while open) ---------- */
+  /* ---------- online users modal (auto-refresh every 5s while open,
+   * connection duration ticks locally every second) ---------- */
   let onlineTimer = null;
+  let durTimer = null;
+  const durFmt = s => {
+    s = Math.max(0, Math.floor(s));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(sec).padStart(2, '0');
+  };
+  const tickDurations = () => {
+    document.querySelectorAll('#onlineBody .dur-cell[data-since]').forEach(td => {
+      const since = Number(td.dataset.since);
+      if (since > 0) td.textContent = durFmt(Date.now() / 1000 - since);
+    });
+  };
   const loadOnline = () => {
     const body = document.getElementById('onlineBody');
     /* diagnostics element: created on first use inside the modal body
@@ -209,14 +222,16 @@
       (table && table.parentElement ? table.parentElement : body).appendChild(diagEl);
     }
     post({ action: 'online' }).then(r => {
-      if (!r.ok) { body.innerHTML = '<tr><td colspan="4" class="text-center text-danger py-3">' + (r.error || 'خطا') + '</td></tr>'; if (diagEl) diagEl.innerHTML = ''; return; }
+      if (!r.ok) { body.innerHTML = '<tr><td colspan="5" class="text-center text-danger py-3">' + (r.error || 'خطا') + '</td></tr>'; if (diagEl) diagEl.innerHTML = ''; return; }
       body.innerHTML = r.users.length ? r.users.map((o, i) =>
         '<tr><td>' + (i + 1) + '</td><td class="fw-bold">' + o.username +
           (o.proto === 'openvpn'
             ? ' <span class="badge bg-primary">OpenVPN</span>'
             : ' <span class="badge bg-secondary">SSH</span>') +
-          '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td></tr>'
-      ).join('') : '<tr><td colspan="4" class="text-center text-muted py-3">هیچ کاربری آنلاین نیست</td></tr>';
+          '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td>' +
+          '<td class="dur-cell text-nowrap" data-since="' + (Number(o.since) > 0 ? Number(o.since) : '') + '">' +
+            (Number(o.since) > 0 ? durFmt(Date.now() / 1000 - Number(o.since)) : '—') + '</td></tr>'
+      ).join('') : '<tr><td colspan="5" class="text-center text-muted py-3">هیچ کاربری آنلاین نیست</td></tr>';
       /* OpenVPN diagnostics: per-file + per-socket detail, matched panel
        * usernames vs foreign certificate CNs, port-mismatch warning */
       if (!diagEl) return;
@@ -279,8 +294,13 @@
     loadOnline();
     clearInterval(onlineTimer);
     onlineTimer = setInterval(loadOnline, 5000);
+    clearInterval(durTimer);
+    durTimer = setInterval(tickDurations, 1000);
   });
-  document.getElementById('modalOnline').addEventListener('hidden.bs.modal', () => clearInterval(onlineTimer));
+  document.getElementById('modalOnline').addEventListener('hidden.bs.modal', () => {
+    clearInterval(onlineTimer);
+    clearInterval(durTimer);
+  });
 
   /* ---------- export users CSV ---------- */
   document.getElementById('btnExport').addEventListener('click', () => {
@@ -304,4 +324,52 @@
       if (r.ok) setTimeout(() => location.reload(), 800);
     });
   });
+
+  /* ---------- dashboard live update (every 10 seconds) ----------
+   * وصل شدن / قطع شدن / شروع شدن اشتراک — بدون رفرش صفحه.
+   * The `online` ajax returns per-user states; the users table is
+   * updated IN PLACE: online badge, remaining-time cell, traffic
+   * bar and the status badge — connect / disconnect become visible
+   * without a page reload.                                         */
+  const faNum = n => Number(n || 0).toLocaleString('en-US');
+  const applyStates = (states, onlineCount) => {
+    document.querySelectorAll('tr[data-username]').forEach(tr => {
+      const s = states[tr.dataset.username];
+      if (!s) return;
+      /* online badge: "N / multi", red when over the limit */
+      const ob = tr.querySelector('.online-badge');
+      if (ob) {
+        ob.textContent = s.online + ' / ' + s.multi;
+        ob.className = 'badge online-badge ' + (s.over ? 'bg-danger' : 'bg-light text-dark border');
+      }
+      /* remaining-time cell (subscription start / days left) */
+      const rc = tr.querySelector('.rem-cell');
+      if (rc) {
+        rc.textContent = s.rem;
+        rc.className = 'small rem-cell ' + s.remCls;
+        rc.title = s.remTitle || '';
+      }
+      /* traffic cell: used GB / limit + progress bar */
+      const tc = tr.querySelector('.td-traffic');
+      if (tc) {
+        const limTxt = s.limitGB ? '/ ' + s.limitGB + ' GB' : '/ <span class="badge bg-info text-dark">نامحدود</span>';
+        tc.innerHTML = '<div class="small mb-1">' + s.usedGB + ' GB ' + limTxt + '</div>' +
+          '<div class="progress" style="height:6px"><div class="progress-bar ' + s.barCls + '" style="width:' + s.pct + '%"></div></div>';
+      }
+      /* status badge (فعال / منقضی / غیرفعال) */
+      const sb = tr.querySelector('.status-badge');
+      if (sb) {
+        sb.textContent = s.status;
+        sb.className = 'badge status-badge ' + s.statusCls;
+      }
+    });
+  };
+  const liveTick = () => {
+    post({ action: 'online' }).then(r => {
+      if (!r.ok || !r.states) return;
+      applyStates(r.states, r.onlineCount);
+    }).catch(() => {});
+  };
+  liveTick();
+  setInterval(liveTick, 10000);
 })();
