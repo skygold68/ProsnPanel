@@ -1,0 +1,4 @@
+line1 \r?\n regex 'd +\033 color
+line2 "quoted" \d+ \s+ Persian: تست
+line3 literal backslash-n in php string: fwrite($fp, "status 3\nquit\n");
+line4 preg_split('/\r?\n/', $data)
