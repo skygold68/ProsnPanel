@@ -166,14 +166,101 @@ switch ($action) {
 
     /* ================= online users ================= */
     case 'online': {
+        $users = online_users();
+
+        /* merge connected-since from the unified collector file
+         * (www-data readable) so the online modal can show the live
+         * connection duration without any extra sudo call */
+        $sinceMap = [];
+        $coll = json_decode((string)@file_get_contents('/var/lib/prosn/online.json'), true);
+        if (is_array($coll) && isset($coll['users']) && is_array($coll['users'])) {
+            foreach ($coll['users'] as $s) {
+                if (!is_array($s)) continue;
+                $su = (string)($s['username'] ?? '');
+                $sn = (string)($s['since'] ?? '');
+                if ($su !== '' && $sn !== '') $sinceMap[$su . '|' . (string)($s['ip'] ?? '')] = $sn;
+            }
+        }
+        foreach ($users as &$o) {
+            $k = (string)$o['username'] . '|' . (string)($o['ip'] ?? '');
+            if (isset($sinceMap[$k])) $o['since'] = $sinceMap[$k];
+        }
+        unset($o);
+
+        /* ---- live per-user dashboard state (10-second auto refresh) ----
+         * the browser updates the users table IN PLACE: online badge,
+         * remaining-time cell, traffic bar and status badge — connect /
+         * disconnect / first-connection activation become visible
+         * without a page reload. */
+        $cnt = [];
+        foreach ($users as $o) {
+            $cnt[$o['username']] = ($cnt[$o['username']] ?? 0) + 1;
+        }
+        $states = [];
+        $rows = db_fetch_all(
+            "SELECT username, multiuser, traffic, upload, download, startdate, finishdate, enable FROM users"
+        );
+        foreach ($rows as $r) {
+            $u     = (string)$r['username'];
+            $on    = (int)($cnt[$u] ?? 0);
+            $multi = max(1, (int)$r['multiuser']);
+            $used  = (int)$r['upload'] + (int)$r['download'];
+            $limit = (int)$r['traffic'];
+            $pct   = $limit > 0 ? min(100, (int)round($used / $limit * 100)) : 0;
+            $stTxt = user_status($r);
+            $over  = $on > $multi;
+
+            /* remaining-time text — EXACTLY the index.php rendering */
+            $fd = (string)($r['finishdate'] ?? '');
+            if ($fd === '2100-01-01') {
+                $remTxt = 'شروع نشده (اولین اتصال)'; $remCls = '';
+                $remTitle = 'finishdate: 2100-01-01 — از اولین اتصال محاسبه می‌شود';
+            } elseif ($fd === '') {
+                $remTxt = 'بدون انقضا'; $remCls = 'text-success';
+                $remTitle = 'تاریخ پایانی تعیین نشده است';
+            } else {
+                $diff = (int)strtotime($fd . ' 23:59:59') - time();
+                if ($diff >= 0) {
+                    $d = intdiv($diff, 86400);
+                    $h = intdiv($diff % 86400, 3600);
+                    $remTxt = $d . ' روز و ' . $h . ' ساعت';
+                    $remCls = 'text-success fw-bold';
+                } else {
+                    $a = abs($diff);
+                    $d = intdiv($a, 86400);
+                    $h = intdiv($a % 86400, 3600);
+                    $remTxt = '-' . $d . ' روز و -' . $h . ' ساعت';
+                    $remCls = 'text-danger fw-bold';
+                }
+                $remTitle = 'تاریخ پایان: ' . $fd;
+            }
+
+            $states[$u] = [
+                'online'    => $on,
+                'multi'     => $multi,
+                'over'      => $over,
+                'rem'       => $remTxt,
+                'remCls'    => $remCls,
+                'remTitle'  => $remTitle,
+                'usedGB'    => number_format($used / 1024, 2),
+                'limitGB'   => $limit > 0 ? number_format($limit / 1024, 2) : '',
+                'pct'       => $pct,
+                'barCls'    => $pct > 90 ? 'bg-danger' : ($pct > 70 ? 'bg-warning' : 'bg-primary'),
+                'status'    => $stTxt === 'Active' ? 'فعال' : ($stTxt === 'Expired' ? 'منقضی' : 'غیرفعال'),
+                'statusCls' => 'bg-' . ($stTxt === 'Active' ? 'success' : ($stTxt === 'Expired' ? 'danger' : 'secondary')),
+            ];
+        }
+
         json_out([
-            'ok'    => true,
-            'users' => online_users(),
+            'ok'          => true,
+            'users'       => $users,
+            'states'      => $states,
+            'onlineCount' => count($users),
             /* diagnostics: live OpenVPN sessions from the status files,
              * classified into panel usernames (matched) and foreign
              * certificate CNs (unmatched) — the modal shows WHY a
              * session is or is not visible in the users table */
-            'diag'  => ovpn_session_diagnostics(),
+            'diag'        => ovpn_session_diagnostics(),
         ]);
     }
 
