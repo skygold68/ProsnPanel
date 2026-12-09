@@ -213,26 +213,52 @@
       body.innerHTML = r.users.length ? r.users.map((o, i) =>
         '<tr><td>' + (i + 1) + '</td><td class="fw-bold">' + o.username + '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td></tr>'
       ).join('') : '<tr><td colspan="4" class="text-center text-muted py-3">هیچ کاربری آنلاین نیست</td></tr>';
-      /* OpenVPN diagnostics: status files seen, matched panel usernames
-       * vs foreign certificate CNs, with a fix hint per situation */
+      /* OpenVPN diagnostics: per-file + per-socket detail, matched panel
+       * usernames vs foreign certificate CNs, port-mismatch warning */
       if (!diagEl) return;
       const d = r.diag || {};
+      const portWarn = (() => {
+        if (!d.client_remote || !d.server_port) return '';
+        const rp = (String(d.client_remote).match(/:(\d+)$/) || [])[1];
+        if (rp && rp !== String(d.server_port))
+          return '<div class="text-danger mt-1">ناسازگاری پورت: کانفیگ دانلودشده به ' + d.client_remote + ' اشاره می‌کند اما سرور یکپارچه روی پورت ' + d.server_port + ' اجرا می‌شود — دکمه OpenVPN Config را بزنید، کانفیگ جدید را دانلود و با آن وصل شوید.</div>';
+        return '';
+      })();
+      if (d.sessions || 0) {
+        let h = '<div>OpenVPN: <b>' + d.sessions + '</b> نشست فعال';
+        if (d.matched && d.matched.length) h += ' | کاربر پنل آنلاین: <b class="text-success">' + d.matched.join(', ') + '</b>';
+        if (d.unmatched && d.unmatched.length) h += ' | نام گواهی خارجی (کاربر پنل نیست): <b class="text-danger">' + d.unmatched.join(', ') + '</b>';
+        h += '</div>' + portWarn;
+        if (d.unmatched && d.unmatched.length) {
+          h += '<div class="text-muted mt-1">این نشست‌ها با گواهی (certificate) به یک سرور OpenVPN خارجی وصل شده‌اند و نامشان با کاربران پنل تطبیق داده نمی‌شود؛ برای نمایش آنلاین + محدودیت اتصال هر کاربر، کاربران باید با کانفیگ یکپارچه پنل (OpenVPN Config) وصل شوند و با نام کاربری/رمز پنل لاگین کنند.' + (d.client_ovpn === false ? ' فایل client.ovpn موجود نیست — با نصب‌کننده جدید یا دستور «prosn-ovpn sync» بازسازی کنید.' : '') + '</div>';
+        }
+        diagEl.innerHTML = h;
+        return;
+      }
       if (!d.status_files || !d.status_files.length) {
-        diagEl.innerHTML = '<div class="text-danger">OpenVPN: هیچ فایل status پیدا نشد — سرور OpenVPN در حال اجرا نیست. اگر OpenVPN جداگانه نصب کرده‌اید از منوی prosn گزینه 13 (Install OpenVPN) را اجرا کنید؛ پنل هر سرور موجودی را خودکار متصل می‌کند.</div>';
+        let h0 = '<div class="text-danger">OpenVPN: هیچ فایل status یا سوکت مدیریت پیدا نشد — سرور OpenVPN در حال اجرا نیست. اگر OpenVPN جداگانه نصب کرده‌اید از منوی prosn گزینه 13 (Install OpenVPN) را اجرا کنید؛ پنل هر سرور موجودی را خودکار متصل می‌کند.</div>' + portWarn;
+        diagEl.innerHTML = h0;
         return;
       }
-      if (!(d.sessions || 0)) {
-        diagEl.innerHTML = '<div class="text-muted">OpenVPN: فایل status موجود است اما هیچ نشست فعالی در آن نیست (اگر همین حالا وصل هستید، چند لحظه صبر کنید).</div>';
-        return;
+      {
+        let h = '<div class="text-muted">OpenVPN: هیچ نشست فعالی پیدا نشد.</div>';
+        const fd = d.file_details || [];
+        if (fd.length) {
+          h += '<div class="mt-1">';
+          fd.forEach(f => {
+            const state = f.exists ? (f.readable ? ('فرمت ' + (f.format || '?') + '، بدون نشست فعال') : 'وجود دارد اما خوانده نشد') : 'یافت نشد';
+            h += '<div>• فایل status: <code dir="ltr">' + f.path + '</code> — ' + state + '</div>';
+          });
+          h += '</div>';
+        }
+        const md = d.mgmt_details || [];
+        md.forEach(m => {
+          h += '<div>• سوکت مدیریت پورت <code dir="ltr">' + m.port + '</code>: ' + (m.responded ? (m.sessions + ' نشست') : 'پاسخ نداد') + '</div>';
+        });
+        if (d.client_remote) h += '<div>• کانفیگ یکپارچه به <code dir="ltr">' + d.client_remote + '</code> اشاره می‌کند' + (d.server_port ? ' (سرور روی پورت ' + d.server_port + ')' : '') + '</div>';
+        h += '<div class="text-muted mt-1">اگر همین حالا وصل هستید: ۱) با کانفیگ یکپارچه پنل (OpenVPN Config) و نام کاربری/رمز پنل وصل شوید و چند لحظه صبر کنید؛ ۲) اگر با کانفیگ دیگری وصل شده‌اید، اسکریپت خودترمیمی پنل حداکثر تا یک دقیقه بعد آن سرور را به پنل متصل می‌کند (status نسخه ۳ + سوکت مدیریت) و نشست‌ها نمایش داده می‌شوند.</div>' + portWarn;
+        diagEl.innerHTML = h;
       }
-      let h = '<div>OpenVPN: <b>' + d.sessions + '</b> نشست فعال';
-      if (d.matched && d.matched.length) h += ' | کاربر پنل آنلاین: <b class="text-success">' + d.matched.join(', ') + '</b>';
-      if (d.unmatched && d.unmatched.length) h += ' | نام گواهی خارجی (کاربر پنل نیست): <b class="text-danger">' + d.unmatched.join(', ') + '</b>';
-      h += '</div>';
-      if (d.unmatched && d.unmatched.length) {
-        h += '<div class="text-muted mt-1">این نشست‌ها با گواهی (certificate) به یک سرور OpenVPN خارجی وصل شده‌اند و نامشان با کاربران پنل تطبیق داده نمی‌شود؛ برای نمایش آنلاین + محدودیت اتصال هر کاربر، کاربران باید با کانفیگ یکپارچه پنل (OpenVPN Config) وصل شوند و با نام کاربری/رمز پنل لاگین کنند.' + (d.client_ovpn === false ? ' فایل client.ovpn موجود نیست — با نصب‌کننده جدید یا دستور «prosn-ovpn sync» بازسازی کنید.' : '') + '</div>';
-      }
-      diagEl.innerHTML = h;
     });
   };
   document.getElementById('modalOnline').addEventListener('show.bs.modal', () => {
