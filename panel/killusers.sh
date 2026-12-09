@@ -369,12 +369,12 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
     if ! grep -qE '^[[:space:]]*status[[:space:]]' "$OVPN_CONF" 2>/dev/null; then
         printf 'status /var/log/openvpn/status-%s.log 1\n' "$NAME" >> "$OVPN_CONF"
         CHANGED=1
-    elif ! grep -qE '^[[:space:]]*status[[:space:]]+\"?[^\"[:space:]#]+\"?[[:space:]]+1[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
+    elif ! grep -qE '^[[:space:]]*status[[:space:]]+"?[^"[:space:]#]+"?[[:space:]]+1[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
         sed -i -E \
-            -e 's|^([[:space:]]*status[[:space:]]+\"[^\"]+\")[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"]*)[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+\"[^\"]+\")[[:space:]]*$|\1 1|' \
-            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#\"][^[:space:]#\"]*)[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+"[^"]+")[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#"][^[:space:]#]*)[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+"[^"]+")[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#"][^[:space:]#]*)[[:space:]]*$|\1 1|' \
             "$OVPN_CONF" 2>/dev/null
         CHANGED=1
     fi
@@ -400,9 +400,9 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
 
     # tunnel routing: client traffic must go through the VPN
     grep -q 'redirect-gateway' "$OVPN_CONF" 2>/dev/null || \
-        { printf 'push \"redirect-gateway def1 bypass-dhcp\"\npush \"block-ipv6\"\n' >> "$OVPN_CONF"; CHANGED=1; }
+        { printf 'push "redirect-gateway def1 bypass-dhcp"\npush "block-ipv6"\n' >> "$OVPN_CONF"; CHANGED=1; }
     if ! grep -q 'dhcp-option DNS' "$OVPN_CONF" 2>/dev/null; then
-        printf 'push \"dhcp-option DNS %s\"\n' "$OVDNS" >> "$OVPN_CONF"
+        printf 'push "dhcp-option DNS %s"\n' "$OVDNS" >> "$OVPN_CONF"
         CHANGED=1
     fi
 
@@ -417,7 +417,7 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
     fi
 
     # NAT for the ACTUAL tunnel subnet of this config (not just 10.8.0.0/24)
-    SUBNET=$(awk 'function mask2cidr(m){split(m,o,\".\");n=0;for(i=1;i<=4;i++){v=o[i]+0;while(v){n+=v%2;v=int(v/2)}}return n} $1==\"server\"&&NF>=3{print $2\"/\"mask2cidr($3);exit}' "$OVPN_CONF" 2>/dev/null)
+    SUBNET=$(awk 'function mask2cidr(m){split(m,o,".");n=0;for(i=1;i<=4;i++){v=o[i]+0;while(v){n+=v%2;v=int(v/2)}}return n} $1=="server"&&NF>=3{print $2"/"mask2cidr($3);exit}' "$OVPN_CONF" 2>/dev/null)
     case "$SUBNET" in */*) : ;; *) SUBNET="10.8.0.0/24" ;; esac
     iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$OVIFACE" -j MASQUERADE 2>/dev/null || \
         { iptables -t nat -A POSTROUTING -s "$SUBNET" -o "$OVIFACE" -j MASQUERADE; CHANGED=1; }
