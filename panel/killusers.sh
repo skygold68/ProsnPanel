@@ -256,13 +256,33 @@ for OVPN_CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
     [ "$OVPN_CONF" = "/etc/openvpn/server/prosn.conf" ] && IS_PROSN=1
     CHANGED=0
 
-    # status file: per-config unique path (only when the config has none)
+    # status file: per-config unique path when the config has none.
+    # EXISTING directives are NORMALIZED too: update interval forced to
+    # 1s and status-version FORCED to 3 — a v1 status file (the default
+    # on self-installed servers, "Common Name" rows instead of
+    # CLIENT_LIST) or a slow update interval leaves the panel's online
+    # list EMPTY even while users ARE connected.
     if ! grep -qE '^[[:space:]]*status[[:space:]]' "$OVPN_CONF" 2>/dev/null; then
-        printf 'status /var/log/openvpn/status-%s.log 1\nstatus-version 3\n' "$NAME" >> "$OVPN_CONF"
+        printf 'status /var/log/openvpn/status-%s.log 1\n' "$NAME" >> "$OVPN_CONF"
+        CHANGED=1
+    elif ! grep -qE '^[[:space:]]*status[[:space:]]+"?[^"[:space:]#]+"?[[:space:]]+1[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
+        sed -i -E \
+            -e 's|^([[:space:]]*status[[:space:]]+"[^"]+")[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#"][^[:space:]#]*)[[:space:]]+[0-9]+[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+"[^"]+")[[:space:]]*$|\1 1|' \
+            -e 's|^([[:space:]]*status[[:space:]]+[^[:space:]#"][^[:space:]#]*)[[:space:]]*$|\1 1|' \
+            "$OVPN_CONF" 2>/dev/null
         CHANGED=1
     fi
-    grep -qE '^[[:space:]]*status-version[[:space:]]' "$OVPN_CONF" 2>/dev/null || \
-        { echo 'status-version 3' >> "$OVPN_CONF"; CHANGED=1; }
+    if grep -qE '^[[:space:]]*status-version[[:space:]]' "$OVPN_CONF" 2>/dev/null; then
+        if ! grep -qE '^[[:space:]]*status-version[[:space:]]+3[[:space:]]*$' "$OVPN_CONF" 2>/dev/null; then
+            sed -i -E 's|^[[:space:]]*status-version[[:space:]]+[0-9]+[[:space:]]*$|status-version 3|' "$OVPN_CONF" 2>/dev/null
+            CHANGED=1
+        fi
+    else
+        echo 'status-version 3' >> "$OVPN_CONF"
+        CHANGED=1
+    fi
 
     # management socket (panel enforcement) — unique port per config
     if ! grep -qE '^[[:space:]]*management[[:space:]]' "$OVPN_CONF" 2>/dev/null; then
