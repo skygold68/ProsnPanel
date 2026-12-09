@@ -282,8 +282,35 @@ cat << 'CRONEOF'
 CRONEOF
 ) | crontab -
 
+# unified online collector at a 10-SECOND cadence: the dashboard
+# shows connect / disconnect live (<= 10 s) and a disconnected user
+# disappears from the online list fast enough to never block a
+# reconnect.  systemd loop service is the primary runner; the minute
+# cron line above stays as a fallback (atomic writes, double runs
+# are harmless).
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    cat > /etc/systemd/system/prosn-online.service << 'UNITEOF'
+[Unit]
+Description=ProSn unified online-status collector (10 s loop)
+After=network.target mariadb.service mysql.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/prosn-online --loop
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl restart prosn-online.service >/dev/null 2>&1
+    systemctl enable prosn-online.service >/dev/null 2>&1
+fi
+
 # first online-file generation (so the panel shows online users
-# immediately, without waiting for the first cron run)
+# immediately, without waiting for the first run)
 /usr/local/bin/prosn-online >/dev/null 2>&1
 
 timedatectl set-timezone Asia/Tehran 2>/dev/null
