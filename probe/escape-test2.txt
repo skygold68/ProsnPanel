@@ -1,5 +1,0 @@
-line1: preg_split('/\r?\n/', $data) keeps literal backslashes?
-line2: fwrite($fp, "status 3\nquit\n");
-line3: red='\033[0;31m'
-line4: sed -i -E 's|^[[:space:]]*status-version[[:space:]]+[0-9]+[[:space:]]*$|status-version 3|'
-line5: فارسی تست RTL
