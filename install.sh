@@ -118,7 +118,8 @@ cp "${SRC}/api/api.php" /var/www/html/apiV1/api.php
 cp "${SRC}/bin/prosn"   /usr/local/bin/prosn
 cp "${SRC}/bin/prosncheck" /usr/local/bin/prosncheck
 cp "${SRC}/bin/prosn-ovpn" /usr/local/bin/prosn-ovpn
-chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
+cp "${SRC}/bin/prosn-online" /usr/local/bin/prosn-online
+chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /usr/local/bin/prosn-online /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
 
 # panel version file (read by prosn / prosncheck)
 cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "1.2" > /var/www/html/p/versionp.txt
@@ -184,6 +185,7 @@ www-data ALL=(ALL:ALL) NOPASSWD:/usr/bin/qrencode
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-useradd
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-userdel
 www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-ovpn
+www-data ALL=(ALL:ALL) NOPASSWD:/usr/local/bin/prosn-online
 www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart sshd
 www-data ALL=(ALL:ALL) NOPASSWD:/bin/systemctl restart apache2
 EOF
@@ -194,6 +196,13 @@ chown -R www-data:www-data /var/www/html/p /var/www/html/user /var/www/html/apiV
 chmod -R 775 /var/www/html/p/backup /var/www/html/p/log
 touch /var/www/html/p/banner.txt
 chown www-data:www-data /var/www/html/p/banner.txt
+
+# unified online-status directory: the ROOT collector
+# (/usr/local/bin/prosn-online) writes online.json here every
+# minute; the panel (www-data) only reads it
+mkdir -p /var/lib/prosn
+chown root:www-data /var/lib/prosn
+chmod 750 /var/lib/prosn
 
 # DB credentials must not be readable by other system users (tunnel users)
 chmod 640 /var/www/html/p/config.php
@@ -263,14 +272,19 @@ sshd -t >/dev/null 2>&1 && systemctl restart sshd 2>/dev/null || systemctl resta
 
 # ---------- cron ----------
 info "[9/9] Setting cronjobs..."
-(crontab -l 2>/dev/null | grep -v '/p/expire.php' | grep -v '/p/posttraffic.php' | grep -v '/p/killusers.sh' | grep -v '/p/autobackup.php' ;
+(crontab -l 2>/dev/null | grep -v '/p/expire.php' | grep -v '/p/posttraffic.php' | grep -v '/p/killusers.sh' | grep -v '/p/autobackup.php' | grep -v 'prosn-online' ;
 cat << 'CRONEOF'
 * * * * * php /var/www/html/p/expire.php >/dev/null 2>&1
 * * * * * php /var/www/html/p/posttraffic.php >/dev/null 2>&1
 * * * * * bash /var/www/html/p/killusers.sh >/dev/null 2>&1
+* * * * * /usr/local/bin/prosn-online >/dev/null 2>&1
 0 * * * * php /var/www/html/p/autobackup.php >/dev/null 2>&1
 CRONEOF
 ) | crontab -
+
+# first online-file generation (so the panel shows online users
+# immediately, without waiting for the first cron run)
+/usr/local/bin/prosn-online >/dev/null 2>&1
 
 timedatectl set-timezone Asia/Tehran 2>/dev/null
 a2enmod rewrite >/dev/null 2>&1
