@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-#  ProSn Panel | unified online-status collector (root)   v2
+#  ProSn Panel | unified online-status collector (root)   v3
 #  کولکتور یکپارچه وضعیت آنلاین — اجرا با root، هر ۱۰ ثانیه
 #
 #  Collects EVERY live session on this machine — SSH (tunnel and
@@ -13,7 +13,13 @@
 #  The panel (www-data) only READS this file — it never needs
 #  lsof/who/status.log permissions.
 #
-#  v2 changes:
+#  v3 changes:
+#    * SSH sessions are counted ONCE per real connection: only
+#      sockets whose LOCAL port is an sshd/dropbear LISTEN port are
+#      treated as sessions.  Outbound sockets owned by the session
+#      child (ssh -L/-D tunnel forwards to their targets) are no
+#      longer counted — one tunnel session used to show up as
+#      SEVERAL connections in the panel, one per forwarded target.
 #    * SSH detection is now PORT-AGNOSTIC and multi-source:
 #        1. lsof over ALL established TCP sockets — every
 #           sshd/dropbear process owned by a real user is a live
@@ -55,6 +61,14 @@ clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 # files — so plain output is valid JSON (no quote or backslash can
 # occur; the identity function keeps the collector dependency-free)
 json_str() { printf '%s' "$1"; }
+
+# local port of an lsof/ss NAME "local:port" or "local:port->remote:port"
+# (handles IPv4 and [IPv6])
+local_port_of() {
+    local l
+    l="${1%%->*}"                      # local side only
+    printf '%s' "${l##*:}" | tr -dc '0-9'
+}
 
 # remote client IP from an lsof NAME "local:port->remote:port"
 # (handles IPv4 and [IPv6])
@@ -104,11 +118,31 @@ collect_once() {
     }
 
     # ------------------------------------------------------------
+    # SESSION ports: every port an sshd/dropbear on this machine
+    # LISTENS on (DB sshport/dropbearport + discovered listeners).
+    # ONLY sockets whose LOCAL side is one of these ports are
+    # client-facing session sockets.  A tunnel session (ssh -L/-D)
+    # additionally owns OUTBOUND sockets to the forwarded targets —
+    # those are NOT sessions; counting them made one connection
+    # appear as several in the panel.  So every sshd/dropbear row
+    # below is filtered by its local port.
+    # ------------------------------------------------------------
+    local LISTEN_PORTS="" LP
+    [ -n "$SSH_PORT" ] && LISTEN_PORTS="$SSH_PORT"
+    [ -n "$DROP_PORT" ] && case " $LISTEN_PORTS " in *" $DROP_PORT "*) ;; *) LISTEN_PORTS="$LISTEN_PORTS $DROP_PORT" ;; esac
+    add_listen() {   # <local:port NAME>
+        LP=$(local_port_of "$1")
+        [ -n "$LP" ] || return 0
+        case " $LISTEN_PORTS " in *" $LP "*) ;; *) LISTEN_PORTS="$LISTEN_PORTS $LP" ;; esac
+    }
+
+    # ------------------------------------------------------------
     # SSH — source 1: lsof over ALL established TCP sockets.
     # Every authenticated session has an sshd (or dropbear) process
     # owned by the user; tunnel clients (no PTY, ForceCommand) never
-    # appear in `who`, but their TCP connection is always here — on
-    # ANY port (DB sshport, dropbearport or a manually changed one).
+    # appear in `who`, but their client TCP connection is always here.
+    # Only CLIENT-FACING sockets count (local port = a listen port
+    # of sshd/dropbear) — see the SESSION ports block above.
     # ------------------------------------------------------------
     local PNAME OWNER NAME IP PID LS
     local -a LSOF_ROWS=()
@@ -118,6 +152,19 @@ collect_once() {
             read -r -a F <<< "$LINE"
             [ "${#F[@]}" -ge 9 ] || continue
             case "${F[0]}" in sshd*|dropbear*) ;; *) continue ;; esac
+            add_listen "${F[8]}"
+        done < <("$LSOF" -nP -iTCP -sTCP:LISTEN 2>/dev/null)
+
+        while IFS= read -r LINE; do
+            [ -n "$LINE" ] || continue
+            read -r -a F <<< "$LINE"
+            [ "${#F[@]}" -ge 9 ] || continue
+            case "${F[0]}" in sshd*|dropbear*) ;; *) continue ;; esac
+            # keep ONLY client-facing sockets (local port = a listen
+            # port of sshd/dropbear) — outbound tunnel forward sockets
+            # of the session child are excluded here and in the map
+            LP=$(local_port_of "${F[8]}")
+            case " $LISTEN_PORTS " in *" $LP "*) ;; *) continue ;; esac
             # pid -> remote ip map (root monitor rows too, for the
             # process-title join below)
             IP=$(remote_ip_of "${F[8]}")
@@ -151,12 +198,19 @@ collect_once() {
     # (root) established-connection row.  sshd-session (OpenSSH
     # >= 9.8) titles are matched as well.
     # ------------------------------------------------------------
-    local TUSER TPID
+    local TUSER TPID TSINCE
     while read -r TPID TUSER; do
         [ -n "$TUSER" ] || continue
         case "$TUSER" in root|ROOT|reboot|wtmp) continue ;; esac
         IP="${LSOF_PID_IP[$TPID]:-}"
-        add_ssh "$TUSER" "$IP" "$TPID" ""
+        TSINCE=""
+        if [ -n "$IP" ]; then
+            # process start = connected-since approximation (monitor
+            # starts when the client connects)
+            TSINCE=$(ps -o lstart= -p "$TPID" 2>/dev/null)
+            [ -n "$TSINCE" ] && TSINCE=$(date -d "$TSINCE" +%s 2>/dev/null)
+        fi
+        add_ssh "$TUSER" "$IP" "$TPID" "$TSINCE"
     done < <(ps -eo pid=,args= 2>/dev/null | awk '
         $0 ~ /(^|[\/ ])sshd(-session)?: / {
             # "sshd: <user> [priv]" / "sshd: <user>@pts/N" / "sshd: <user>"
@@ -174,24 +228,34 @@ collect_once() {
     # socket (root sees all); the user comes from the process owner.
     # ------------------------------------------------------------
     if [ -z "$LSOF" ] && [ -n "$SSBIN" ]; then
+        # discover sshd/dropbear listen ports (session sockets only)
+        while read -r LP; do
+            [ -n "$LP" ] || continue
+            case " $LISTEN_PORTS " in *" $LP "*) ;; *) LISTEN_PORTS="$LISTEN_PORTS $LP" ;; esac
+        done < <("$SSBIN" -H -tlnp 2>/dev/null | awk '$0 ~ /sshd|dropbear/ {split($4,a,":"); print a[length(a)]}' | tr -dc '0-9\n ')
         while IFS= read -r LINE; do
             case "$LINE" in *'sshd'*|*dropbear*) ;; *) continue ;; esac
             PID=$(printf '%s' "$LINE" | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n1)
             [ -n "$PID" ] || continue
             PNAME=$(ps -o comm= -p "$PID" 2>/dev/null)
             case "$PNAME" in sshd*|dropbear*) ;; *) continue ;; esac
+            # session sockets only: local side ($3) on a listen port —
+            # excludes outbound tunnel forward sockets (see above)
+            LP=$(printf '%s' "$LINE" | awk '{split($3,a,":"); print a[length(a)]}' | tr -dc '0-9')
+            case " $LISTEN_PORTS " in *" $LP "*) ;; *) continue ;; esac
             OWNER=$(ps -o user= -p "$PID" 2>/dev/null | tr -d ' ')
             case "$OWNER" in root|ROOT|"") continue ;; esac
-            ADDR=$(printf '%s' "$LINE" | awk '{for (i=4;i<=5;i++) if ($i ~ /->/ || $i ~ /:/) {print $i; exit}}')
-            IP=$(remote_ip_of "$ADDR")
-            add_ssh "$OWNER" "$IP" "$PID" ""
+            LS=$(ps -o lstart= -p "$PID" 2>/dev/null)
+            [ -n "$LS" ] && LS=$(date -d "$LS" +%s 2>/dev/null)
+            IP=$(remote_ip_of "$(printf '%s' "$LINE" | awk '{print $3 "->" $4}')")
+            add_ssh "$OWNER" "$IP" "$PID" "$LS"
         done < <("$SSBIN" -H -tnp state established 2>/dev/null)
-        # title join for ss-only systems (root monitors own the socket)
+        # title join for ss-only systems (root monitors own the socket;
+        # client ip comes from the who pass / stays empty and is deduped)
         while read -r TPID TUSER; do
             [ -n "$TUSER" ] || continue
             case "$TUSER" in root|ROOT|reboot|wtmp) continue ;; esac
-            IP="${LSOF_PID_IP[$TPID]:-}"
-            add_ssh "$TUSER" "$IP" "$TPID" ""
+            add_ssh "$TUSER" "" "$TPID" ""
         done < <(ps -eo pid=,args= 2>/dev/null | awk '
             $0 ~ /(^|[\/ ])sshd(-session)?: / {
                 u = $0
@@ -205,9 +269,23 @@ collect_once() {
             done)
     fi
 
+    # PTY/console logins (`who`) — covers edge cases lsof/ss may miss.
+    # Runs BEFORE the dedup below so an empty-ip row never survives
+    # next to a with-ip row of the same user.
+    while read -r LINE; do
+        [ -n "$LINE" ] || continue
+        U="${LINE%%[[:space:]]*}"
+        case "$U" in root|reboot|wtmp|"") continue ;; esac
+        IP=""
+        if [[ "$LINE" =~ \(([0-9A-Fa-f.:]+)\) ]]; then IP="${BASH_REMATCH[1]}"; fi
+        PID=$(pgrep -u "$U" -o 2>/dev/null | head -n1)
+        add_ssh "$U" "$IP" "$PID" ""
+    done < <(who 2>/dev/null)
+
     # dedup: an empty-ip entry is dropped when the username is already
     # present with a real ip (title-join found the monitor socket; the
-    # child row adds nothing)
+    # child row adds nothing).  Different REAL ips stay — those are
+    # genuinely separate connections (multiuser).
     if [ "${#SSH_ITEMS[@]}" -gt 0 ]; then
         local -a DEDUP=()
         local HAVE_WITH_IP
@@ -225,17 +303,6 @@ collect_once() {
         done
         SSH_ITEMS=("${DEDUP[@]}")
     fi
-
-    # PTY/console logins (`who`) — covers edge cases lsof/ss may miss
-    while read -r LINE; do
-        [ -n "$LINE" ] || continue
-        U="${LINE%%[[:space:]]*}"
-        case "$U" in root|reboot|wtmp|"") continue ;; esac
-        IP=""
-        if [[ "$LINE" =~ \(([0-9A-Fa-f.:]+)\) ]]; then IP="${BASH_REMATCH[1]}"; fi
-        PID=$(pgrep -u "$U" -o 2>/dev/null | head -n1)
-        add_ssh "$U" "$IP" "$PID" ""
-    done < <(who 2>/dev/null)
 
     # ------------------------------------------------------------
     # OpenVPN sessions — EVERY status file on this machine:
