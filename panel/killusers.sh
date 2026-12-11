@@ -1,11 +1,16 @@
 #!/bin/bash
 # ============================================================
 #  ProSn Panel | killusers (cron, every minute, root)
+#  0. Refreshes the unified online file + self-heals the PAM limit
+#     hook (prosn-limit-check = PRIMARY, PRE-CONNECT enforcement of
+#     the per-user limit: the login itself is DENIED when the user's
+#     multiuser limit is already reached on SSH / DropBear / OpenVPN
+#     COMBINED — the count is per CONNECTION, not per IP)
 #  1. Locks + kills sessions of disabled / expired / over-traffic users
-#  2. Enforces the per-user simultaneous-connection limit (multiuser):
-#     SSH sessions above the limit are killed (oldest sessions stay)
+#  2. SSH limit BACKSTOP: connections above multiuser are killed
+#     (newest-wins: the oldest ones are cut)
 #  3. Re-unlocks users that are valid again
-#  4. OpenVPN: cuts sessions of invalid users + enforces multiuser
+#  4. OpenVPN: cuts sessions of invalid users + multiuser BACKSTOP
 #     (via the management socket, on EVERY OpenVPN server that has
 #     one — unified ProSn server and self-installed servers alike;
 #     only sessions whose common name is a panel user are touched)
@@ -38,6 +43,24 @@ num() { printf '%s' "$1" | tr -dc '0-9'; }
 [ -x /usr/local/bin/prosn-online ] && /usr/local/bin/prosn-online >/dev/null 2>&1
 
 # ------------------------------------------------------------
+# 0b. self-heal the PAM limit hook: /usr/local/bin/prosn-limit-check
+#     is the PRIMARY enforcement — it DENIES authentication (SSH,
+#     DropBear, OpenVPN) when the user's multiuser limit is already
+#     reached by his live sessions on ANY service.  Every auth stack
+#     that authenticates panel users gets the pam_exec line appended
+#     (idempotent) — a manual PAM edit or an old install is repaired
+#     within one minute, without reinstalling the panel.
+# ------------------------------------------------------------
+LIMIT_HOOK=/usr/local/bin/prosn-limit-check
+if [ -x "$LIMIT_HOOK" ]; then
+    for PAMFILE in /etc/pam.d/sshd /etc/pam.d/dropbear /etc/pam.d/prosnvpn; do
+        [ -f "$PAMFILE" ] || continue
+        grep -q 'prosn-limit-check' "$PAMFILE" 2>/dev/null || \
+            printf '\n# ProSn Panel: shared per-user connection limit (SSH + OpenVPN)\nauth required pam_exec.so quiet %s\n' "$LIMIT_HOOK" >> "$PAMFILE"
+    done
+fi
+
+# ------------------------------------------------------------
 # 1. lock & kill: disabled OR expired OR over-limit users
 #    (enable='expired' is set by expire.php for finished accounts)
 # ------------------------------------------------------------
@@ -58,15 +81,19 @@ fi
 
 # ------------------------------------------------------------
 # 2. per-user simultaneous-connection limit (multiuser) — SSH
+#    (BACKSTOP: the PRIMARY enforcement is the prosn-limit-check
+#    PAM hook which DENIES the login itself; this section cuts
+#    whatever slipped through — races, sessions created before the
+#    limit was lowered.)
 #    Every authenticated tunnel session is an sshd (or dropbear)
 #    process owned by the user, so the user's ESTABLISHED sockets
-#    on the SSH port = the user's live connections.
-#    Ghost-reconnect logic: sessions are counted as DISTINCT public
-#    client IPs (a dropped client leaves a ghost session behind that
-#    lingers in the TCP table; per IP the newest session is its
-#    representative).  When distinct IPs exceed the limit the
-#    NEWEST-WINS policy applies: the newest lim sessions stay, the
-#    oldest ones (the ghost) are cut — reconnecting never breaks.
+#    = the user's live connections — ONE PER CONNECTION, counted
+#    individually (N connections from the same public IP are N
+#    sessions, NOT one).
+#    NEWEST-WINS policy: when the count exceeds the limit the
+#    OLDEST sessions are cut and the newest lim survive — a
+#    reconnecting client (whose ghost may still linger in the TCP
+#    table) always keeps its new session.
 # ------------------------------------------------------------
 if [ -n "$LSOF" ]; then
 
@@ -103,29 +130,19 @@ if [ -n "$LSOF" ]; then
         [ -n "$PAIRS" ] || continue
 
         KILLPIDS=$(printf '%s' "$PAIRS" | awk -v lim="$lim" '
-            { pids[NR] = $1; ips[NR] = $2 }
+            { if (!($1 in seen)) { seen[$1] = 1; pids[++n] = $1 + 0 } }
             END {
-                # newest session per peer ip: a reconnecting client from
-                # the same ip always replaces its ghost, never blocked
-                for (i = 1; i <= NR; i++)
-                    if (!(ips[i] in best) || pids[i] + 0 > best[ips[i]] + 0)
-                        best[ips[i]] = pids[i] + 0
-                n = 0; for (ip in best) n++
-                if (n > lim) {
-                    # over the limit = NEWEST-WINS policy: the newest lim
-                    # sessions survive, the OLDEST ones (usually the
-                    # ghost of the dropped client) are cut — so a user
-                    # who reconnects (same or rotated ip) always keeps
-                    # the new session
-                    m = 0; for (ip in best) arr[++m] = best[ip]
-                    for (j = 1; j <= m; j++) {
-                        c = 0
-                        for (k = 1; k <= m; k++)
-                            if (arr[k] > arr[j] || (arr[k] == arr[j] && k < j)) c++
-                        if (c >= lim) killmap[arr[j]] = 1
-                    }
+                # one pid = one live connection (deduped).  When the
+                # count exceeds the limit the OLDEST pids are cut and
+                # the newest lim survive — NEWEST-WINS: a reconnecting
+                # client always keeps its new session, its ghost (the
+                # older pid) is the one that gets cut
+                for (j = 1; j <= n; j++) {
+                    c = 0
+                    for (k = 1; k <= n; k++)
+                        if (pids[k] > pids[j] || (pids[k] == pids[j] && k < j)) c++
+                    if (n > lim && c >= lim) print pids[j]
                 }
-                for (i = 1; i <= NR; i++) if (pids[i] in killmap) print pids[i]
             }' | sort -un)
         [ -n "$KILLPIDS" ] && printf '%s\n' "$KILLPIDS" | xargs -r kill -9 2>/dev/null
     done <<LIMEOF
@@ -199,12 +216,16 @@ if command -v openvpn >/dev/null 2>&1; then
         done
     fi
 
-    # 4b. over-limit OpenVPN sessions — GHOST-AWARE (v3, newest-wins):
-    #     sessions are counted as DISTINCT public client IPs; when the
-    #     count exceeds users.multiuser the OLDEST sessions (Connected
-    #     Since) are cut through the management socket and the newest
-    #     lim survive — a reconnecting client always keeps its new
-    #     session (v2's oldest-stay killed the reconnection instead).
+    # 4b. over-limit OpenVPN sessions (BACKSTOP for the
+    #     prosn-limit-check PAM hook — cuts what slipped through:
+    #     races, sessions created before the limit was lowered).
+    #     Every CLIENT_LIST row of the user is ONE connection,
+    #     counted individually (N rows from the same public IP are
+    #     N sessions, NOT one).  NEWEST-WINS policy: when the count
+    #     exceeds users.multiuser the OLDEST sessions (Connected
+    #     Since) are cut through the management socket and the
+    #     newest lim survive — a reconnecting client always keeps
+    #     its new session.
     #     (status-version 3 files are TAB-separated: tr '\t' ','
     #     normalizes both v3 and legacy v1 files for awk; the epoch is
     #     field 8 in v3 files)
@@ -217,28 +238,21 @@ if command -v openvpn >/dev/null 2>&1; then
             [ -n "$mg" ] || continue
             KILLADDRS=$(tr '\t' ',' < "$st" 2>/dev/null | awk -F',' -v cn="$u" -v lim="$lim" '
                 $1=="CLIENT_LIST" && $2==cn {
-                    addr = $3; ip = addr; sub(/:[0-9]+$/, "", ip)
+                    addr = $3
                     sc = ($8 ~ /^[0-9]+$/) ? $8 + 0 : 0
-                    c++; rows[c] = addr; rip[c] = ip; rsc[c] = sc
-                    if (!(ip in bsc) || sc > bsc[ip]) { bsc[ip] = sc; baddr[ip] = addr }
+                    c++; rows[c] = addr; scs[c] = sc
                 }
                 END {
-                    n = 0; for (ip in bsc) n++
-                    if (n > lim) {
-                        # over the limit = NEWEST-WINS policy: the newest
-                        # lim sessions (per Connected Since) survive, the
-                        # OLDEST ones — the ghost of the dropped client —
-                        # are cut, so a reconnecting client (same or
-                        # rotated ip) always keeps its new session
-                        m = 0; for (ip in bsc) { ips[++m] = ip; scs[m] = bsc[ip] }
-                        for (j = 1; j <= m; j++) {
-                            cc = 0
-                            for (k = 1; k <= m; k++)
-                                if (scs[k] > scs[j] || (scs[k] == scs[j] && k < j)) cc++
-                            if (cc >= lim) killmap[baddr[ips[j]]] = 1
-                        }
+                    # one row = one live connection.  Over the limit:
+                    # the OLDEST sessions (Connected Since) are cut,
+                    # the newest lim survive — NEWEST-WINS, so a
+                    # reconnecting client always keeps its new session
+                    for (j = 1; j <= c; j++) {
+                        cc = 0
+                        for (k = 1; k <= c; k++)
+                            if (scs[k] > scs[j] || (scs[k] == scs[j] && k < j)) cc++
+                        if (c > lim && cc >= lim) print rows[j]
                     }
-                    for (a in killmap) print a
                 }')
             [ -n "$KILLADDRS" ] || continue
             printf '%s\n' "$KILLADDRS" | while read -r addr; do
