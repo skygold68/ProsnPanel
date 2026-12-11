@@ -1,0 +1,232 @@
+#!/bin/bash
+# ============================================================
+#  ProSn Panel | shared per-user connection limit (PAM hook)
+#
+#  ONE enforcement point for BOTH services — called at AUTH time
+#  (before the session starts) by pam_exec:
+#
+#    * SSH      -> /etc/pam.d/sshd      (auth phase, after the
+#                                          password check)
+#    * DropBear -> /etc/pam.d/dropbear  (auth phase, same)
+#    * OpenVPN  -> /etc/pam.d/prosnvpn  (auth phase, same)
+#
+#  users.multiuser («اتصال همزمان» in the panel) is the limit and
+#  it is SHARED between the services: a single-user account
+#  (multiuser=1) holds exactly ONE live session, no matter whether
+#  it is SSH or OpenVPN.  A new login on either service is allowed
+#  only while
+#
+#      live_sessions(username) < multiuser
+#
+#  and DENIED (exit 1 -> PAM auth fails) once the count reached
+#  the limit — «تا زمانی که دوباره دیسکانکت بشه».
+#
+#  live_sessions counts every connection individually:
+#    * SSH/DropBear : the user-owned sshd(-session)/dropbear session
+#      processes (tunnel and PTY alike — ONE process per connection)
+#    * OpenVPN      : CLIENT_LIST rows with this common name in
+#      every status log on the machine (status-version 3 AND the
+#      legacy v1 format)
+#
+#  Parallel-connect race guard: tunnel apps open several connections
+#  at the SAME moment — each of them alone would see "0 live
+#  sessions" and all would be allowed.  Therefore:
+#    * a per-username flock SERIALIZES the decisions, and
+#    * every ALLOWED auth writes a short-lived grant (TTL 5 s —
+#      just the time a session needs to materialize: the sshd
+#      process / CLIENT_LIST row appears ~0.5-2 s after auth).
+#    The next parallel auth counts grants that have not yet
+#    materialized as live sessions, so 2 parallel connects can
+#    never slip past a multiuser=1 limit.  Grants are settled FIFO
+#    exactly when their sessions materialize (the live-count delta
+#    since the previous check settles that many oldest grants) or
+#    expire after the TTL — a normal disconnect + reconnect is
+#    NEVER blocked by leftover state.
+#
+#  Fail-open by design: missing DB, missing tools, unknown user,
+#  disabled user, root, empty PAM_USER, stuck lock -> exit 0 (the
+#  password check and the jailed-group check still apply).  The
+#  hook DENIES only on a positive over-limit decision — a broken
+#  collector must never lock the admin out.  killusers.sh (minute
+#  cron) stays as the backstop that cuts anything that slipped
+#  through (races, sessions created before the limit was lowered).
+#
+#  Called by pam_exec: username in $PAM_USER, service in
+#  $PAM_SERVICE.  Runs as root (sshd monitor / openvpn server).
+# ============================================================
+
+LIMIT_DIR="${PROSN_LIMIT_DIR:-/var/lib/prosn/limits}"
+GRANT_TTL="${PROSN_GRANT_TTL:-5}"      # materialization window (s)
+LOCK_WAIT="${PROSN_LOCK_WAIT:-3}"      # max wait for the user lock (s)
+DENYLOG="${PROSN_DENY_LOG:-/var/log/prosn-limit.log}"
+# optional manual override of the OpenVPN status files (space
+# separated) — diagnostics / non-standard installs; default is
+# auto-discovery like the collector
+STATUS_OVERRIDE="${PROSN_STATUS_FILES:-}"
+DBNAME="prosn"
+
+# username from PAM — client-supplied input, sanitize it
+U=$(printf '%s' "${PAM_USER:-}" | tr -cd 'A-Za-z0-9._-')
+[ -n "$U" ] || exit 0
+case "$U" in root|ROOT) exit 0 ;; esac
+
+# limit from the panel DB; unknown / disabled user is NOT ours to
+# judge (the jailed-group / password layers decide those)
+command -v mysql >/dev/null 2>&1 || exit 0
+LIM=$(mysql -N "$DBNAME" -e "SELECT multiuser FROM users WHERE username='$U' AND enable='true';" 2>/dev/null | tr -dc '0-9')
+[ -n "$LIM" ] || exit 0
+[ "$LIM" -lt 1 ] && LIM=1              # same clamp as the panel and killusers.sh
+
+# ------------------------------------------------------------
+# count SSH / DropBear sessions: one user-owned sshd(-session) or
+# dropbear process = one live connection (ForceCommand tunnel
+# clients included — they never appear in `who` but always have
+# their session process)
+# ------------------------------------------------------------
+ssh_count() {
+    local N
+    N=$(ps -u "$U" -o comm= 2>/dev/null | grep -cE '^(sshd|dropbear)')
+    case "$N" in ''|*[!0-9]*) N=0 ;; esac
+    printf '%s' "$N"
+}
+
+# ------------------------------------------------------------
+# count OpenVPN sessions: CLIENT_LIST rows with this common name
+# in every status log present on the machine (v3 TAB files AND
+# the legacy comma format) — same discovery as the collector
+# ------------------------------------------------------------
+ovpn_count() {
+    local N=0 SF ST CONF C FILES
+    if [ -n "$STATUS_OVERRIDE" ]; then
+        FILES="$STATUS_OVERRIDE"
+    else
+        FILES="/var/log/openvpn/status.log"
+        for CONF in /etc/openvpn/server/*.conf /etc/openvpn/*.conf; do
+            [ -f "$CONF" ] || continue
+            ST=$(awk '$1=="status"{gsub(/"/,"",$2); print $2; exit}' "$CONF" 2>/dev/null)
+            [ -n "$ST" ] && [ -f "$ST" ] && case " $FILES " in *" $ST "*) ;; *) FILES="$FILES $ST" ;; esac
+        done
+    fi
+    for SF in $FILES; do
+        [ -f "$SF" ] || continue
+        C=$(tr '\t' ',' < "$SF" 2>/dev/null | awk -F',' -v u="$U" '
+            $1=="CLIENT_LIST" && $2 == u { n++; next }
+            index($0, "OpenVPN CLIENT LIST") == 1 { v1=1; next }
+            v1 && $0 ~ /^Updated/ { next }
+            v1 && $0 ~ /^Common Name,/ { next }
+            v1 && $0 ~ /^(ROUTING TABLE|GLOBAL STATS|END)/ { v1=0; next }
+            v1 && $1 == u { n++ }
+            END { print n + 0 }')
+        case "$C" in ''|*[!0-9]*) C=0 ;; esac
+        N=$((N + C))
+    done
+    printf '%s' "$N"
+}
+
+# ------------------------------------------------------------
+# serialized decision: ONE flock per username — two parallel
+# auths for the same user can never decide on the same stale
+# count, and the grant read/record below is atomic
+# ------------------------------------------------------------
+mkdir -p "$LIMIT_DIR" 2>/dev/null || exit 0
+chmod 700 "$LIMIT_DIR" 2>/dev/null
+
+exec 9>>"$LIMIT_DIR/.lock.$U" 2>/dev/null || exit 0
+flock -w "$LOCK_WAIT" 9 || exit 0      # stuck lock must never break logins
+
+SSH_N=$(ssh_count)
+OVPN_N=$(ovpn_count)
+LIVE=$((SSH_N + OVPN_N))
+
+# ------------------------------------------------------------
+# grant bookkeeping (all under the user lock, atomic rewrite)
+#
+# The state file  $LIMIT_DIR/$U  holds:
+#     LAST <n>     live count observed at the previous check
+#     <t>          one line per ALLOWED auth that may not have
+#                  materialized yet (epoch of the allowance)
+#
+# Why grants exist: after an ALLOWED auth the session needs
+# ~0.5-2 s to materialize (the sshd process / CLIENT_LIST row
+# appears later).  A tunnel app opening 2 connections in the same
+# second would otherwise see "0 live sessions" twice and slip past
+# a multiuser=1 limit.  Every allowed auth therefore puts an
+# unpaid grant on the book; EFFECTIVE = LIVE + PENDING.
+#
+# Exact FIFO settlement: grants are consumed by OBSERVED
+# materializations — DELTA = LIVE(now) - LIVE(previous check);
+# that many OLDEST grants are settled, because that many sessions
+# really appeared since the last check.  A grant whose session
+# never materialized (client aborted after auth) expires after
+# GRANT_TTL — a normal disconnect + reconnect is NEVER blocked by
+# leftover state (its grant was settled as soon as the session
+# materialized, and the session's death is visible in LIVE).
+# ------------------------------------------------------------
+PENDING=0
+NOW=$(date +%s)
+GF="$LIMIT_DIR/$U"
+NL=$'\n'
+LAST=-1
+TLIST=""
+if [ -f "$GF" ]; then
+    # line 1 = "LAST <n>" header, lines 2+ = grant epochs (chronological)
+    IDX=0
+    while read -r F1 F2; do
+        IDX=$((IDX + 1))
+        if [ "$IDX" = "1" ]; then
+            case "$F1" in
+                LAST)   case "$F2" in ''|*[!0-9]*) F2=0 ;; esac
+                        LAST="$F2" ;;
+            esac
+            continue
+        fi
+        case "$F1" in ''|*[!0-9]*) continue ;; esac
+        [ $((NOW - F1)) -gt "$GRANT_TTL" ] && continue          # expired
+        TLIST+="$F1$NL"
+    done < "$GF"
+fi
+[ "$LAST" -ge 0 ] || LAST="$LIVE"                               # first check ever
+
+# how many sessions materialized since the previous check settles
+# exactly that many OLDEST grants
+DELTA=$((LIVE - LAST))
+[ "$DELTA" -lt 0 ] && DELTA=0
+
+KEPT=""
+IDX=0
+if [ -n "$TLIST" ]; then
+    while read -r T; do
+        [ -z "$T" ] && continue
+        IDX=$((IDX + 1))
+        [ "$IDX" -le "$DELTA" ] && continue                # settled
+        PENDING=$((PENDING + 1))
+        KEPT+="$T$NL"
+    done <<< "$TLIST"
+fi
+
+EFFECTIVE=$((LIVE + PENDING))
+
+write_state() {   # $1 = extra line(s) appended after the kept grants
+    { printf 'LAST %s\n' "$LIVE"; printf '%b' "$KEPT"; printf '%b' "${1:-}"; } > "$GF.tmp" 2>/dev/null && \
+        mv -f "$GF.tmp" "$GF" 2>/dev/null
+    return 0
+}
+
+if [ "$EFFECTIVE" -ge "$LIM" ]; then
+    write_state ""
+    # rate-limited log (OpenVPN clients retry auth every few seconds)
+    LASTDENY=$(tr -dc '0-9' < "$LIMIT_DIR/.deny.$U" 2>/dev/null)
+    [ -n "$LASTDENY" ] || LASTDENY=0
+    if [ $((NOW - LASTDENY)) -ge 10 ]; then
+        echo "$NOW" > "$LIMIT_DIR/.deny.$U" 2>/dev/null
+        echo "$(date '+%F %T') DENY user=$U service=${PAM_SERVICE:-?} ssh=$SSH_N ovpn=$OVPN_N pending=$PENDING limit=$LIM" >> "$DENYLOG" 2>/dev/null
+    fi
+    flock -u 9
+    exit 1
+fi
+
+# allowed — record the grant
+write_state "$NOW$NL"
+
+flock -u 9
+exit 0
