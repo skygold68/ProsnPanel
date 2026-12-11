@@ -123,7 +123,7 @@ cp "${SRC}/bin/prosn-limit-check" /usr/local/bin/prosn-limit-check
 chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /usr/local/bin/prosn-online /usr/local/bin/prosn-limit-check /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
 
 # panel version file (read by prosn / prosncheck)
-cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "2.0" > /var/www/html/p/versionp.txt
+cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "2.0.1" > /var/www/html/p/versionp.txt
 chown www-data:www-data /var/www/html/p/versionp.txt
 
 cat > /usr/local/bin/listen << 'EOF'
@@ -395,5 +395,5 @@ printf "Password      : \e[31m%s\e[0m\n" "${adminpassword}"
 printf "SSH Port      : \e[31m%s\e[0m\n" "$sshport"
 echo ""
 echo -e "Now you can use the ${green}prosn${plain}, ${green}prosncheck${plain} and ${green}listen${plain} commands in terminal."
-echo -e "API: create a token in Settings > توکن API, then POST methods to /apiV1/api.php"
+echo -e "API: create a token in Settings > توکن API, then POST methods to /apiV1/api.php (debug: add &debug=1, log: /var/www/html/p/log/api.log)"
 echo ""
