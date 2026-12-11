@@ -1,15 +1,34 @@
-/* ProSn Panel | استایل اختصاصی پنل (RTL) */
+/* ProSn Panel | استایل اختصاصی پنل (RTL) — v2.0 پویا و رسپانسیو */
 body {
   font-family: Vazirmatn, Tahoma, sans-serif !important;
 }
 
-.stat-card { transition: transform .15s ease; }
-.stat-card:hover { transform: translateY(-3px); }
+/* ---------- cards & stat ---------- */
+.stat-card { transition: transform .15s ease, box-shadow .15s ease; cursor: default; }
+.stat-card:hover { transform: translateY(-3px); box-shadow: 0 .5rem 1rem rgba(0, 0, 0, .12) !important; }
 .stat-icon { font-size: 2.4rem; opacity: .8; }
+.card { border-radius: 1rem; transition: box-shadow .15s ease; }
 
+/* ---------- live sync indicator ---------- */
+.live-dot {
+  width: .55rem; height: .55rem; border-radius: 50%;
+  background: #198754; display: inline-block;
+  animation: livePulse 1.6s ease infinite;
+}
+@keyframes livePulse {
+  0%   { box-shadow: 0 0 0 0 rgba(25, 135, 84, .55); }
+  70%  { box-shadow: 0 0 0 .45rem rgba(25, 135, 84, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(25, 135, 84, 0); }
+}
+
+/* ---------- users table ---------- */
 .users-table td, .users-table th { vertical-align: middle; }
 .users-table .op-buttons .btn { padding: .25rem .45rem; font-size: .85rem; }
 .user-pass { cursor: pointer; font-size: .85rem; }
+
+/* sticky header inside the scroll container */
+.table-responsive { max-height: 70vh; overflow-y: auto; }
+.users-table thead th { position: sticky; top: 0; z-index: 2; }
 
 /* green rows = users with credit, red rows = expired users */
 .users-table tr.row-active  td { background: rgba(25, 135, 84, .05); }
@@ -19,17 +38,63 @@ body {
 .users-table tr.row-expired td.username-cell,
 .users-table tr.row-expired td.rem-cell { color: var(--bs-danger); }
 .users-table td.rem-cell { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.users-table tbody tr { transition: background-color .15s ease; }
+
+/* online badge with pulsing dot when the user is online */
+.badge-live { position: relative; padding-inline-start: 1.35rem; }
+.badge-live::before {
+  content: ''; position: absolute; inset-inline-start: .5rem; top: 50%;
+  transform: translateY(-50%);
+  width: .5rem; height: .5rem; border-radius: 50%; background: #fff;
+  animation: livePulse 1.6s ease infinite;
+}
 
 code { direction: ltr; display: inline-block; }
 
 .nav-pills .nav-link { color: #495057; border-radius: .75rem; }
 .nav-pills .nav-link.active { background: #0d6efd; color: #fff; }
 
-.card { border-radius: 1rem; }
-
 .badge { font-weight: 500; }
 
-@media (max-width: 576px) {
+/* ---------- dark mode polish ---------- */
+[data-bs-theme="dark"] .users-table tr.row-active  td { background: rgba(25, 135, 84, .12); }
+[data-bs-theme="dark"] .users-table tr.row-expired td { background: rgba(220, 53, 69, .14); }
+[data-bs-theme="dark"] .users-table thead th { background: #1c2128; color: #c9d1d9; }
+[data-bs-theme="dark"] .navbar { background: #0d1117 !important; }
+[data-bs-theme="dark"] .stat-card:hover { box-shadow: 0 .5rem 1rem rgba(0, 0, 0, .45) !important; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 768px) {
   .stat-icon { font-size: 1.8rem; }
   .fs-2 { font-size: 1.5rem !important; }
+
+  /* denser table on phones */
+  .users-table { font-size: .82rem; }
+  .users-table td, .users-table th { padding: .45rem .4rem; }
+  .users-table .op-buttons { flex-wrap: wrap; gap: .25rem !important; max-width: 9.5rem; }
+  .users-table .op-buttons .btn { padding: .2rem .35rem; font-size: .78rem; }
+
+  /* page paddings + toolbar */
+  .container-fluid { padding-inline: .75rem !important; }
+  .py-4 { padding-block: 1rem !important; }
+  .btn { white-space: nowrap; }
+
+  /* settings tabs: horizontal scroll instead of wrapping */
+  .nav-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .nav-pills::-webkit-scrollbar { display: none; }
+  .nav-pills .nav-link { white-space: nowrap; }
+
+  .navbar-brand { font-size: .95rem; }
+  .navbar .btn { padding-inline: .4rem; }
 }
+
+@media (max-width: 576px) {
+  /* stack the online modal into a near-fullscreen sheet */
+  .modal-dialog { margin: .5rem; }
+  .stat-card .card-body { padding: .75rem; }
+}
+
+/* thin scrollbars (webkit) */
+.table-responsive::-webkit-scrollbar { height: 8px; width: 8px; }
+.table-responsive::-webkit-scrollbar-thumb { background: rgba(108, 117, 125, .4); border-radius: 4px; }
+.table-responsive::-webkit-scrollbar-track { background: transparent; }

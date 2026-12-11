@@ -24,15 +24,6 @@ $status = trim((string)($_GET['status'] ?? ''));
 $users  = db_fetch_all("SELECT * FROM users ORDER BY id DESC");
 $onlineMap = online_count_map();
 
-/* most used users (top 5 by consumed traffic) */
-$topUsers = db_fetch_all("SELECT username, upload, download FROM users ORDER BY (upload + download) DESC LIMIT 5");
-
-/* daily traffic log (last 14 days) for the chart */
-$trafficRows = db_fetch_all(
-    "SELECT d, upload, download FROM trafficlog
-     WHERE d >= DATE_SUB(CURDATE(), INTERVAL 13 DAY) ORDER BY d"
-);
-
 function status_filter(array $u): string {
     return user_status($u);
 }
@@ -80,10 +71,10 @@ $serverIp = server_ip();
   <div class="row g-3 mb-4">
     <?php
     $cards = [
-      ['کل کاربران', $totalUsers, 'bi-people-fill', 'primary'],
-      ['کاربران آنلاین', $onlineCount, 'bi-broadcast-pin', 'success'],
-      ['کاربران فعال', $activeUsers, 'bi-person-check-fill', 'info'],
-      ['غیرفعال / منقضی', $deactiveUsers, 'bi-person-x-fill', 'danger'],
+      ['کل کاربران', $totalUsers, 'bi-people-fill', 'primary', 'statTotal'],
+      ['کاربران آنلاین', $onlineCount, 'bi-broadcast-pin', 'success', 'statOnline'],
+      ['کاربران فعال', $activeUsers, 'bi-person-check-fill', 'info', 'statActive'],
+      ['غیرفعال / منقضی', $deactiveUsers, 'bi-person-x-fill', 'danger', 'statDeactive'],
     ];
     foreach ($cards as $c): ?>
     <div class="col-6 col-md-3">
@@ -91,7 +82,7 @@ $serverIp = server_ip();
         <div class="card-body d-flex align-items-center justify-content-between">
           <div>
             <div class="text-muted small"><?= $c[0] ?></div>
-            <div class="fs-2 fw-bold"><?= number_format($c[1]) ?></div>
+            <div class="fs-2 fw-bold" id="<?= $c[4] ?>"><?= number_format($c[1]) ?></div>
           </div>
           <i class="bi <?= $c[2] ?> text-<?= $c[3] ?> stat-icon"></i>
         </div>
@@ -104,62 +95,40 @@ $serverIp = server_ip();
   <div class="row g-3 mb-4">
     <div class="col-12 col-md-6 col-lg-2">
       <div class="card border-0 shadow-sm h-100"><div class="card-body">
-        <div class="d-flex justify-content-between small mb-1"><span>RAM</span><span class="fw-bold"><?= $memPct ?>%</span></div>
-        <div class="progress" style="height:8px"><div class="progress-bar bg-success" style="width:<?= $memPct ?>%"></div></div>
+        <div class="d-flex justify-content-between small mb-1"><span>RAM</span><span class="fw-bold"><span id="healthMem"><?= $memPct ?></span>%</span></div>
+        <div class="progress" style="height:8px"><div class="progress-bar bg-success" id="barMem" style="width:<?= $memPct ?>%"></div></div>
       </div></div>
     </div>
     <div class="col-12 col-md-6 col-lg-2">
       <div class="card border-0 shadow-sm h-100"><div class="card-body">
-        <div class="d-flex justify-content-between small mb-1"><span>CPU</span><span class="fw-bold"><?= $cpuPct ?>%</span></div>
-        <div class="progress" style="height:8px"><div class="progress-bar bg-warning" style="width:<?= $cpuPct ?>%"></div></div>
+        <div class="d-flex justify-content-between small mb-1"><span>CPU</span><span class="fw-bold"><span id="healthCpu"><?= $cpuPct ?></span>%</span></div>
+        <div class="progress" style="height:8px"><div class="progress-bar bg-warning" id="barCpu" style="width:<?= $cpuPct ?>%"></div></div>
       </div></div>
     </div>
     <div class="col-12 col-md-6 col-lg-2">
       <div class="card border-0 shadow-sm h-100"><div class="card-body">
-        <div class="d-flex justify-content-between small mb-1"><span>HDD</span><span class="fw-bold"><?= $hddPct ?>%</span></div>
-        <div class="progress" style="height:8px"><div class="progress-bar bg-danger" style="width:<?= $hddPct ?>%"></div></div>
+        <div class="d-flex justify-content-between small mb-1"><span>HDD</span><span class="fw-bold"><span id="healthHdd"><?= $hddPct ?></span>%</span></div>
+        <div class="progress" style="height:8px"><div class="progress-bar bg-danger" id="barHdd" style="width:<?= $hddPct ?>%"></div></div>
       </div></div>
     </div>
     <div class="col-12 col-md-6 col-lg-3">
       <div class="card border-0 shadow-sm h-100"><div class="card-body">
         <div class="text-muted small">ترافیک سرور (RX / TX)</div>
-        <div class="fw-bold"><?= $serverRxGB ?> / <?= $serverTxGB ?> GB</div>
+        <div class="fw-bold" id="srvTraffic"><span><?= $serverRxGB ?></span> / <span><?= $serverTxGB ?></span> GB</div>
       </div></div>
     </div>
     <div class="col-12 col-md-6 col-lg-3">
       <div class="card border-0 shadow-sm h-100"><div class="card-body">
         <div class="text-muted small">مصرف کل کاربران</div>
-        <div class="fw-bold"><?= $usersTrafficGB ?> GB</div>
+        <div class="fw-bold"><span id="usersTraffic"><?= $usersTrafficGB ?></span> GB</div>
       </div></div>
     </div>
   </div>
 
-  <!-- daily traffic chart + most used users -->
-  <div class="row g-3 mb-4">
-    <div class="col-12 col-lg-8">
-      <div class="card border-0 shadow-sm h-100"><div class="card-body">
-        <div class="text-muted small mb-2"><i class="bi bi-graph-up"></i> ترافیک روزانه کاربران (۱۴ روز اخیر)</div>
-        <canvas id="trafficChart" height="90"></canvas>
-      </div></div>
-    </div>
-    <div class="col-12 col-lg-4">
-      <div class="card border-0 shadow-sm h-100"><div class="card-body">
-        <div class="text-muted small mb-2"><i class="bi bi-trophy"></i> پر مصرف‌ترین کاربران</div>
-        <?php if (!$topUsers): ?>
-          <div class="text-muted small py-3">هنوز کاربری ثبت نشده</div>
-        <?php else: $maxUsed = max(1, max(array_map(fn ($t) => (int)$t['upload'] + (int)$t['download'], $topUsers))); ?>
-        <?php foreach ($topUsers as $t): $used = (int)$t['upload'] + (int)$t['download']; $wpct = round($used / $maxUsed * 100); ?>
-          <div class="mb-2">
-            <div class="d-flex justify-content-between small">
-              <span class="fw-bold"><?= htmlspecialchars((string)$t['username']) ?></span>
-              <span><?= number_format($used / 1024, 2) ?> GB</span>
-            </div>
-            <div class="progress" style="height:5px"><div class="progress-bar bg-info" style="width:<?= $wpct ?>%"></div></div>
-          </div>
-        <?php endforeach; ?>
-        <?php endif; ?>
-      </div></div>
-    </div>
+  <!-- live sync indicator -->
+  <div class="d-flex align-items-center gap-2 mb-2 small text-muted">
+    <span class="live-dot" aria-hidden="true"></span>
+    <span id="liveStatus">زنده — به‌روزرسانی خودکار هر ۱۰ ثانیه</span>
   </div>
 
   <!-- toolbar -->
@@ -402,13 +371,13 @@ $serverIp = server_ip();
 
 <!-- ============ Online Users Modal ============ -->
 <div class="modal fade" id="modalOnline" tabindex="-1">
-  <div class="modal-dialog">
+  <div class="modal-dialog modal-lg modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="modal-header bg-info text-dark"><h6 class="modal-title"><i class="bi bi-broadcast-pin"></i> کاربران آنلاین</h6>
         <button class="btn-close" data-bs-dismiss="modal"></button></div>
       <div class="modal-body">
-        <table class="table table-sm align-middle mb-0">
-          <thead class="table-light"><tr><th>#</th><th>نام کاربری</th><th>IP</th><th>PID</th><th>مدت اتصال</th></tr></thead>
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="table-light"><tr><th>#</th><th>نام کاربری</th><th>IP</th><th class="d-none d-md-table-cell">PID</th><th>مدت اتصال</th></tr></thead>
           <tbody id="onlineBody"><tr><td colspan="5" class="text-center text-muted py-3">در حال دریافت...</td></tr></tbody>
         </table>
       </div>
@@ -432,15 +401,9 @@ $serverIp = server_ip();
 <div id="toastBox" class="toast-container position-fixed bottom-0 start-0 p-3"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script>
 window.CSRF = <?= json_encode($csrf) ?>;
 window.SSH_LINK = <?= json_encode('ssh://') ?>;
-window.TRAFFIC_LOG = <?= json_encode(array_map(fn ($r) => [
-    'd'        => (string)$r['d'],
-    'upload'   => round((float)$r['upload'] / 1024, 2),      // GB
-    'download' => round((float)$r['download'] / 1024, 2),
-], $trafficRows)) ?>;
 
 /* ---------- dark / light mode ---------- */
 (function () {
@@ -455,30 +418,6 @@ window.TRAFFIC_LOG = <?= json_encode(array_map(fn ($r) => [
     document.documentElement.setAttribute('data-bs-theme', next);
     localStorage.setItem('prosn-theme', next);
     setIcon();
-  });
-})();
-
-/* ---------- daily traffic chart ---------- */
-(function () {
-  const el = document.getElementById('trafficChart');
-  if (!el || typeof Chart === 'undefined' || !window.TRAFFIC_LOG.length) {
-    if (el) el.replaceWith('داده‌ای برای نمایش نیست — بعد از فعال شدن کرون ترافیک، نمودار ساخته می‌شود.');
-    return;
-  }
-  new Chart(el, {
-    type: 'bar',
-    data: {
-      labels: window.TRAFFIC_LOG.map(r => r.d.slice(5)),
-      datasets: [
-        { label: 'دانلود (GB)', data: window.TRAFFIC_LOG.map(r => r.download), backgroundColor: 'rgba(13,110,253,.75)' },
-        { label: 'آپلود (GB)',  data: window.TRAFFIC_LOG.map(r => r.upload),   backgroundColor: 'rgba(25,135,84,.75)' },
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: true,
-      scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } },
-      plugins: { legend: { position: 'bottom' } }
-    }
   });
 })();
 </script>
