@@ -8,12 +8,20 @@
  *  Auth contract (verified):
  *    - token is read from the QUERY STRING first (?token=...),
  *      then form body, then JSON body
- *    - the token "description" acts as an allowed Host suffix:
- *      a token described as "example.com" works from
- *      "panel.example.com" too; empty description = any Host
+ *    - the token "description" restricts the Host ONLY when it is a
+ *      real domain ("example.com" also accepts "panel.example.com");
+ *      free text (shop name, Persian note, ...) is just a label and
+ *      NEVER rejects a request — a domain-like description keeps the
+ *      reference-API host-suffix behaviour
  *    - tokens.ip may be empty (any IP), a plain IP or a CIDR
  *  Traffic values are in MB (20000 = 20 GB), 0/'' = unlimited
  *  First-connection users: finishdate="2100-01-01" + days
+ *
+ *  Troubleshooting:
+ *    - append &debug=1 to the request -> the exact rejection reason
+ *      is added to response_desc (default bodies stay identical)
+ *    - every auth failure / adduser result is appended to
+ *      /var/www/html/p/log/api.log (capped at ~256 KB)
  *
  *  Methods:
  *    adduser, edituser, deleteuser, suspenduser, unsuspenduser,
@@ -56,11 +64,33 @@ function respond($data, int $code, string $desc = ''): void
     exit;
 }
 
-/* the reference API answers "Token is empty" for missing AND
- * unknown tokens, always with code 200 */
-function respond_token_empty(): void
+/* debug=1 -> the rejection reason is included in response_desc */
+$PROSN_API_DEBUG = trim((string)($input['debug'] ?? '')) !== '';
+
+/* failure log — the admin must be able to see WHY a request was
+ * rejected (auth failures + adduser results).  Simple capped file
+ * log, best-effort: never breaks the API response. */
+function prosn_api_log(string $reason): void
 {
-    respond('Token is empty', 200, 'Token is empty');
+    $line = date('Y-m-d H:i:s') . ' | ip=' . ($_SERVER['REMOTE_ADDR'] ?? '-')
+          . ' | host=' . ($_SERVER['HTTP_HOST'] ?? '-')
+          . ' | ' . $reason . "\n";
+    $logDir = '/var/www/html/p/log';
+    if (!is_dir($logDir)) @mkdir($logDir, 0775, true);
+    $log = $logDir . '/api.log';
+    if (is_file($log) && @filesize($log) > 262144) @unlink($log);
+    @file_put_contents($log, $line, FILE_APPEND | LOCK_EX);
+}
+
+/* the reference API answers "Token is empty" for missing AND
+ * unknown tokens, always with code 200.  $why only shows up when
+ * the caller asked for debug=1 (wire-compatible by default). */
+function respond_token_empty(string $why = ''): void
+{
+    global $PROSN_API_DEBUG;
+    prosn_api_log('auth failed' . ($why !== '' ? ' — ' . $why : ''));
+    respond('Token is empty', 200,
+        ($PROSN_API_DEBUG && $why !== '') ? 'Token is empty — ' . $why : 'Token is empty');
 }
 
 /* unknown methods: reference API sends an EMPTY body */
@@ -73,23 +103,34 @@ function respond_empty(): void
 /* ------------------------------------------------------------
  * Authentication
  * ---------------------------------------------------------- */
-$token = trim((string)($_GET['token'] ?? $input['token'] ?? ''));
+/* query string first, but fall through to the body when the query
+ * value is empty (some clients send "?token=" plus form token) */
+$token = trim((string)($_GET['token'] ?? ''));
 if ($token === '') {
-    respond_token_empty();
+    $token = trim((string)($input['token'] ?? ''));
+}
+if ($token === '') {
+    respond_token_empty('no token in request');
 }
 
 $tokenRow = db_fetch_one("SELECT * FROM tokens WHERE token = ? LIMIT 1", 's', [$token]);
 if (!$tokenRow || $tokenRow['status'] !== 'true') {
-    respond_token_empty();
+    respond_token_empty('token not found or disabled');
 }
 
-/* Host suffix check (description = allowed domain suffix) */
+/* Host suffix check — ONLY when the description is a real domain.
+ * Free text ("shop", "my app", ...) is just a label: the Settings
+ * UI invites free-text descriptions, and treating them as a host
+ * suffix made every token with a description unusable via the
+ * server IP (the bug behind "users are not created via API"). */
 $desc = trim((string)($tokenRow['description'] ?? ''));
 if ($desc !== '' && isset($_SERVER['HTTP_HOST'])) {
     $host = strtolower(preg_replace('/:\d+$/', '', (string)$_SERVER['HTTP_HOST']));
     $descLower = strtolower($desc);
-    if ($host !== $descLower && substr($host, -strlen($descLower) - 1) !== '.' . $descLower) {
-        respond_token_empty();
+    if (preg_match('/^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?\.[a-z]{2,}$/i', $desc)) {
+        if ($host !== $descLower && substr($host, -strlen($descLower) - 1) !== '.' . $descLower) {
+            respond_token_empty('host mismatch (description=' . $desc . ', host=' . $host . ')');
+        }
     }
 }
 
@@ -114,7 +155,7 @@ if ($allowedIp !== '' && $clientIp !== '') {
         $ok = ($allowedIp === $clientIp);
     }
     if (!$ok) {
-        respond_token_empty();
+        respond_token_empty('ip not allowed (token ip=' . $allowedIp . ', client=' . $clientIp . ')');
     }
 }
 
@@ -191,8 +232,19 @@ switch ($method) {
             'telegramid' => $input['telegramid'] ?? '',
         ]);
         if (!$res['ok']) {
-            respond(null, 300, ($res['error'] === 'User Already Exist') ? 'user exists' : 'user empty');
+            /* real reason logged + mapped: 'user empty' only for
+             * empty params (reference behaviour), specific texts for
+             * the other failure modes */
+            $errMap = [
+                'User Already Exist'            => 'user exists',
+                'Invalid Username'              => 'invalid username',
+                'System User Create Failed'     => 'system create failed',
+                'username and password Required' => 'user empty',
+            ];
+            prosn_api_log('adduser failed — ' . $res['error'] . ' (username=' . $username . ')');
+            respond(null, 300, $errMap[$res['error']] ?? $res['error']);
         }
+        prosn_api_log('adduser ok — username=' . $username);
         respond('true', 200, 'User Created Success');
     }
 
