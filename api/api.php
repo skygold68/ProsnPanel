@@ -87,8 +87,10 @@ function prosn_api_log(string $reason): void
  * the caller asked for debug=1 (wire-compatible by default). */
 function respond_token_empty(string $why = ''): void
 {
-    global $PROSN_API_DEBUG;
-    prosn_api_log('auth failed' . ($why !== '' ? ' — ' . $why : ''));
+    global $PROSN_API_DEBUG, $token;
+    $tokHint = $token !== '' ? ' token=' . substr($token, 0, 8) . '…' : '';
+    prosn_api_log('auth failed' . ($why !== '' ? ' — ' . $why : '') . $tokHint
+        . ' ip=' . ($_SERVER['REMOTE_ADDR'] ?? '-'));
     respond('Token is empty', 200,
         ($PROSN_API_DEBUG && $why !== '') ? 'Token is empty — ' . $why : 'Token is empty');
 }
@@ -234,17 +236,30 @@ switch ($method) {
         if (!$res['ok']) {
             /* real reason logged + mapped: 'user empty' only for
              * empty params (reference behaviour), specific texts for
-             * the other failure modes */
+             * the other failure modes.  System-user failures carry
+             * the exact failing stage (prosn-useradd / useradd
+             * variants rc) in the log and — with debug=1 — in the
+             * response itself. */
+            $stage = '';
+            if ($res['error'] === 'System User Create Failed' && function_exists('prosn_sys_report')) {
+                $stage = prosn_sys_report();
+            }
             $errMap = [
                 'User Already Exist'            => 'user exists',
                 'Invalid Username'              => 'invalid username',
                 'System User Create Failed'     => 'system create failed',
                 'username and password Required' => 'user empty',
             ];
-            prosn_api_log('adduser failed — ' . $res['error'] . ' (username=' . $username . ')');
-            respond(null, 300, $errMap[$res['error']] ?? $res['error']);
+            $desc = $errMap[$res['error']] ?? $res['error'];
+            prosn_api_log('adduser failed — ' . $res['error'] . ' (username=' . $username . ')'
+                . ($stage !== '' ? ' [' . $stage . ']' : ''));
+            if ($PROSN_API_DEBUG && $stage !== '') {
+                $desc .= ' — ' . $stage;
+            }
+            respond(null, 300, $desc);
         }
-        prosn_api_log('adduser ok — username=' . $username);
+        prosn_api_log('adduser ok — username=' . $username
+            . (function_exists('prosn_sys_report') ? ' [' . prosn_sys_report() . ']' : ''));
         respond('true', 200, 'User Created Success');
     }
 

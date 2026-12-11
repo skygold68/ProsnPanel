@@ -12,6 +12,28 @@ function sx(string $cmd)
 }
 
 /* ------------------------------------------------------------
+ * Stage report of the last system-user operation.  The API
+ * (adduser) logs it so the admin can see the EXACT failing
+ * stage instead of a bare "System User Create Failed".
+ * ---------------------------------------------------------- */
+function prosn_sys_report(?string $set = null): string
+{
+    if ($set !== null) {
+        $GLOBALS['prosn_sys_report'] = $set;
+    }
+    return (string)($GLOBALS['prosn_sys_report'] ?? '');
+}
+
+/* one sudo attempt -> rc, with report line */
+function prosn_sys_try(string $label, string $cmd, array &$lines, ?int &$rc): bool
+{
+    $lines[] = $label . ' rc=?';
+    exec($cmd . ' 2>/dev/null', $out, $rc);
+    $lines[count($lines) - 1] = $label . ' rc=' . $rc;
+    return $rc === 0;
+}
+
+/* ------------------------------------------------------------
  * Users
  * ---------------------------------------------------------- */
 
@@ -19,27 +41,58 @@ function create_system_user(string $username, string $password): bool
 {
     $u = escapeshellarg($username);
     $p = escapeshellarg($password);
+    $stages = [];
 
-    /* preferred: root helper — creates the account with the tunnel-only
+    /* stage 1: root helper — creates the account with the tunnel-only
      * shell, adds it to the "jailed" group (sshd ForceCommand /bin/false),
      * sets the password and protects the DB credentials file */
     if (is_file('/usr/local/bin/prosn-useradd')) {
-        $rc = 0; $out = [];
-        exec('sudo /usr/local/bin/prosn-useradd ' . $u . ' ' . $p . ' 2>/dev/null', $out, $rc);
-        if ($rc === 0 && system_user_exists($username)) {
+        $ok = prosn_sys_try('prosn-useradd', 'sudo -n /usr/local/bin/prosn-useradd ' . $u . ' ' . $p, $stages, $rc);
+        if ($ok && system_user_exists($username)) {
+            prosn_sys_report('OK stage1(prosn-useradd) | ' . implode(' | ', $stages));
             return true;
+        }
+    } else {
+        $stages[] = 'prosn-useradd: missing';
+    }
+
+    /* fallback chain (installs without the helper / helper broken):
+     * useradd + chpasswd.  Variants cover sudo quirks:
+     *  - absolute path (sudoers entry)
+     *  - bare name resolved by sudo's SECURE_PATH
+     *  - --badname for digit-first/odd shop usernames (shadow >= 4.11,
+     *    older useradd just rejects the option -> next variant) */
+    $jailed = trim((string)shell_exec('getent group jailed 2>/dev/null')) !== '';
+    $g      = $jailed ? '-G jailed ' : '';
+    $made   = false;
+
+    $variants = [
+        'useradd(abs)'    => 'sudo -n /usr/sbin/useradd -M -s /bin/sh ' . $g . $u,
+        'useradd(path)'   => 'sudo -n useradd -M -s /bin/sh ' . $g . $u,
+        'useradd(badname)'=> 'sudo -n /usr/sbin/useradd --badname -M -s /bin/sh ' . $g . $u,
+        'useradd(badname+path)' => 'sudo -n useradd --badname -M -s /bin/sh ' . $g . $u,
+    ];
+    foreach ($variants as $label => $cmd) {
+        $ok = prosn_sys_try($label, $cmd, $stages, $rc);
+        if ($ok && system_user_exists($username)) {
+            $made = true;
+            break;
         }
     }
 
-    /* fallback: direct commands (installs that have not been upgraded yet).
-     * -M like the original panel: tunnel users get no home directory.
-     * jailed group only if it exists (ForceCommand must be active too). */
-    $jailed = trim((string)shell_exec('getent group jailed 2>/dev/null')) !== '';
-    sx('/usr/sbin/useradd -M -s /bin/sh ' . ($jailed ? '-G jailed ' : '') . $u);
-    if (!system_user_exists($username)) {
+    if (!$made) {
+        prosn_sys_report('FAIL | ' . implode(' | ', $stages));
         return false;
     }
-    set_system_password($username, $password);
+
+    /* password: absolute then bare-name chpasswd */
+    $pw = false;
+    foreach (['chpasswd(abs)' => 'echo ' . $u . ':' . $p . ' | sudo -n /usr/sbin/chpasswd',
+              'chpasswd(path)' => 'echo ' . $u . ':' . $p . ' | sudo -n chpasswd'] as $label => $cmd) {
+        $ok = prosn_sys_try($label, $cmd, $stages, $rc);
+        if ($ok) { $pw = true; break; }
+    }
+    prosn_sys_report(($pw ? 'OK' : 'OK-no-pass') . ' | ' . implode(' | ', $stages));
     return true;
 }
 
@@ -47,10 +100,14 @@ function set_system_password(string $username, string $password): bool
 {
     $u  = escapeshellarg($username);
     $p  = escapeshellarg($password);
-    // pipe user:pass into chpasswd (works under /bin/sh)
-    $rc = 0;
-    $out = [];
-    exec('echo ' . $u . ':' . $p . ' | sudo /usr/sbin/chpasswd 2>/dev/null', $out, $rc);
+    $rc = 1;
+    // pipe user:pass into chpasswd (works under /bin/sh); bare-name
+    // variant covers sudo installs where /usr/sbin is not in the
+    // sudoers-allow list of the current file version
+    foreach (['sudo -n /usr/sbin/chpasswd', 'sudo -n chpasswd'] as $c) {
+        exec('echo ' . $u . ':' . $p . ' | ' . $c . ' 2>/dev/null', $out, $rc);
+        if ($rc === 0) return true;
+    }
     return $rc === 0;
 }
 
@@ -64,7 +121,7 @@ function delete_system_user(string $username): bool
      * tunnel session is still alive and the account silently survives. */
     if (is_file('/usr/local/bin/prosn-userdel')) {
         $rc = 0; $out = [];
-        exec('sudo /usr/local/bin/prosn-userdel ' . $u . ' 2>/dev/null', $out, $rc);
+        exec('sudo -n /usr/local/bin/prosn-userdel ' . $u . ' 2>/dev/null', $out, $rc);
         if ($rc === 0 && !system_user_exists($username)) {
             return true;
         }
@@ -78,6 +135,9 @@ function delete_system_user(string $username): bool
         sx('/usr/bin/pkill -KILL -u ' . $u);
         usleep(400000);
         sx('/usr/sbin/userdel -f -r ' . $u);
+    }
+    if (system_user_exists($username)) {
+        sx('userdel -f -r ' . $u);
     }
     return !system_user_exists($username);
 }
@@ -632,7 +692,7 @@ function server_cpu_percent(): int
     [$i1, $t1] = $parse($s1);
     [$i2, $t2] = $parse($s2);
     $dTotal = $t2 - $t1;
-    $dIdle  = $i2 - $i1;
+    $dIdle  = $i2 - $t1;
     if ($dTotal <= 0) return 0;
     return (int)round((1 - $dIdle / $dTotal) * 100);
 }
