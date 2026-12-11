@@ -119,7 +119,8 @@ cp "${SRC}/bin/prosn"   /usr/local/bin/prosn
 cp "${SRC}/bin/prosncheck" /usr/local/bin/prosncheck
 cp "${SRC}/bin/prosn-ovpn" /usr/local/bin/prosn-ovpn
 cp "${SRC}/bin/prosn-online" /usr/local/bin/prosn-online
-chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /usr/local/bin/prosn-online /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
+cp "${SRC}/bin/prosn-limit-check" /usr/local/bin/prosn-limit-check
+chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /usr/local/bin/prosn-online /usr/local/bin/prosn-limit-check /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
 
 # panel version file (read by prosn / prosncheck)
 cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "1.2" > /var/www/html/p/versionp.txt
@@ -204,6 +205,13 @@ mkdir -p /var/lib/prosn
 chown root:www-data /var/lib/prosn
 chmod 750 /var/lib/prosn
 
+# per-user limit state (grants of allowed-but-not-yet-materialized
+# connections + deny-log timestamps) — root-only, used by the PAM
+# hook /usr/local/bin/prosn-limit-check
+mkdir -p /var/lib/prosn/limits
+chown root:root /var/lib/prosn/limits
+chmod 700 /var/lib/prosn/limits
+
 # DB credentials must not be readable by other system users (tunnel users)
 chmod 640 /var/www/html/p/config.php
 
@@ -227,6 +235,7 @@ cat > /usr/local/bin/prosn-userdel << 'EOF'
 # SSH-tunnel processes ("currently used by process N")
 u="$1"
 if [ -z "$u" ]; then exit 1; fi
+rm -f "/var/lib/prosn/limits/$u" "/var/lib/prosn/limits/.lock.$u" "/var/lib/prosn/limits/.deny.$u" 2>/dev/null
 pkill -KILL -u "$u" >/dev/null 2>&1
 sleep 1
 /usr/sbin/userdel -f -r "$u" >/dev/null 2>&1
@@ -267,6 +276,24 @@ mysql -N -e "use ${DBNAME}; select username from users;" 2>/dev/null | while rea
     [ -z "$mu" ] && continue
     id -u "$mu" >/dev/null 2>&1 && gpasswd -a "$mu" jailed >/dev/null 2>&1
 done
+
+# ---------- shared per-user connection limit (SSH + OpenVPN) ----------
+# The prosn-limit-check PAM hook denies authentication when the
+# user's multiuser limit («اتصال همزمان») is already reached by his
+# LIVE sessions on ANY service (SSH / DropBear / OpenVPN combined).
+# The line is appended to the END of the auth stack — it runs AFTER
+# the password check, so only correct passwords reach the limit
+# check.  OpenVPN gets the same line via 'prosn-ovpn install/sync'
+# (/etc/pam.d/prosnvpn).  killusers.sh self-heals these lines too.
+LIMIT_HOOK=/usr/local/bin/prosn-limit-check
+if [ -x "$LIMIT_HOOK" ]; then
+    for PAMFILE in /etc/pam.d/sshd /etc/pam.d/dropbear; do
+        [ -f "$PAMFILE" ] || continue
+        if ! grep -q 'prosn-limit-check' "$PAMFILE" 2>/dev/null; then
+            printf '\n# ProSn Panel: shared per-user connection limit (SSH + OpenVPN)\nauth required pam_exec.so quiet %s\n' "$LIMIT_HOOK" >> "$PAMFILE"
+        fi
+    done
+fi
 
 sshd -t >/dev/null 2>&1 && systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null
 
