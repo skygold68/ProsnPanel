@@ -252,7 +252,7 @@ $serverIp = server_ip();
         <button class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div>
       <form id="formAddUser" class="modal-body">
         <div class="row g-3">
-          <div class="col-6"><label class="form-label small">نام کاربری *</label><input name="username" class="form-control" required pattern="[a-zA-Z][a-zA-Z0-9._-]{1,31}" title="حرف اول، بعد حروف/عدد/نقطه/خط تیره (حداکثر ۳۲)"></div>
+          <div class="col-6"><label class="form-label small">نام کاربری *</label><input name="username" class="form-control" required pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{1,31}" title="حرف یا عدد اول، بعد حروف/عدد/نقطه/خط تیره (حداکثر ۳۲، فقط عدد مجاز نیست)"></div>
           <div class="col-6"><label class="form-label small">رمز عبور *</label><input name="password" class="form-control" required></div>
           <div class="col-6"><label class="form-label small">موبایل</label><input name="mobile" class="form-control"></div>
           <div class="col-6"><label class="form-label small">ایمیل</label><input name="email" type="email" class="form-control"></div>
@@ -283,7 +283,7 @@ $serverIp = server_ip();
       <form id="formBulk" class="modal-body">
         <div class="row g-3">
           <div class="col-6"><label class="form-label small">تعداد کاربر *</label><input name="count" type="number" min="1" max="100" value="1" class="form-control" required></div>
-          <div class="col-6"><label class="form-label small">پیشوند نام کاربری *</label><input name="prefix" class="form-control" required pattern="[a-zA-Z][a-zA-Z0-9._-]{0,20}" placeholder="user"></div>
+          <div class="col-6"><label class="form-label small">پیشوند نام کاربری *</label><input name="prefix" class="form-control" required pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,20}" placeholder="user"></div>
           <div class="col-6"><label class="form-label small">شماره شروع</label><input name="startnum" type="number" min="1" value="1" class="form-control"></div>
           <div class="col-6"><label class="form-label small">حالت رمز عبور</label>
             <select name="passmode" class="form-select">
