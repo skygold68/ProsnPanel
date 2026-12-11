@@ -133,8 +133,15 @@ curl -s -X POST "$BASE?token=$TOKEN" -d "method=newbackup"
 curl -s -X POST "$BASE?token=$TOKEN" -d "method=resettraffic&username=newuser"
 ```
 
-خطاها: `400` پارامتر نامعتبر، `401` توکن لازم است، `403` توکن نامعتبر / IP مجاز نیست:
-`{"data":null,"response_code":403,"response_desc":"Invalid Token"}`
+خطاها (سازگار با پنل مرجع — طبق کد):
+- توکن ناموجود/غیرفعال یا IP مجاز نبودن ⇒ `{"data":"Token is empty","response_code":200,"response_desc":"Token is empty"}`
+- پارامترهای نامعتبر `adduser` ⇒ `{"data":null,"response_code":300,"response_desc":"user empty"}` (یا `user exists` / `invalid username` / `system create failed`)
+- متد ناشناخته ⇒ بدنه‌ی خالی
+
+نکات:
+- نام کاربری: حرف یا **عدد** اول (حداکثر ۳۲ کاراکتر؛ فقط عدد مجاز نیست).
+- «توضیحات» توکن فقط وقتی **دامنه‌ی واقعی** باشد (مثل `example.com`) به‌عنوان دامنه‌ی مجاز چک می‌شود؛ متن آزاد فقط برچسب است و رد نمی‌کند.
+- عیب‌یابی: `&debug=1` به درخواست اضافه کنید تا دلیل دقیق رد شدن در `response_desc` بیاید، یا لاگ را ببینید: `tail -n 20 /var/www/html/p/log/api.log`
 
 ## 🖥️ ترمینال
 

@@ -143,8 +143,15 @@ curl -s -X POST "$BASE?token=$TOKEN" -d "method=newbackup"
 curl -s -X POST "$BASE?token=$TOKEN" -d "method=resettraffic&username=newuser"
 ```
 
-Error responses: `400 Missing/Invalid params`, `401 Token Required`, `403 Invalid Token / IP Not Allowed`, e.g.
-`{"data":null,"response_code":403,"response_desc":"Invalid Token"}`
+Error responses (wire-compatible with the reference panel — per the actual code):
+- Unknown/disabled token or IP not allowed ⇒ `{"data":"Token is empty","response_code":200,"response_desc":"Token is empty"}`
+- Invalid `adduser` params ⇒ `{"data":null,"response_code":300,"response_desc":"user empty"}` (or `user exists` / `invalid username` / `system create failed`)
+- Unknown method ⇒ empty body
+
+Notes:
+- Username: starts with a letter **or digit** (max 32 chars; all-digit names are rejected).
+- The token description is enforced as an allowed-Host suffix **only when it is a real domain** (e.g. `example.com`); any other text is just a label and never rejects a request.
+- Troubleshooting: append `&debug=1` to get the exact rejection reason in `response_desc`, or check the log: `tail -n 20 /var/www/html/p/log/api.log`
 
 ---
 
