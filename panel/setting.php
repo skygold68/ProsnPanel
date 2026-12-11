@@ -408,9 +408,14 @@ $csrf = csrf_token();
         <form method="post" class="row g-2 align-items-end mb-4" style="max-width:760px">
           <input type="hidden" name="csrf" value="<?= $csrf ?>"><input type="hidden" name="act" value="createtoken">
           <div class="col-12 col-md-3"><label class="form-label small">IP مجاز (خالی = همه)</label><input name="tip" class="form-control" placeholder="1.2.3.4"></div>
-          <div class="col-12 col-md-5"><label class="form-label small">توضیحات</label><input name="tdesc" class="form-control" placeholder="فروشگاه / اپلیکیشن ..."></div>
+          <div class="col-12 col-md-5"><label class="form-label small">توضیحات (برچسب آزاد)</label><input name="tdesc" class="form-control" placeholder="فروشگاه یا app.example.com"></div>
           <div class="col-12 col-md-2"><button class="btn btn-success w-100"><i class="bi bi-plus-lg"></i> ساخت توکن</button></div>
         </form>
+        <p class="small text-muted mb-4" style="max-width:760px">
+          اگر در «توضیحات» یک دامنه‌ی واقعی بنویسید (مثل <code>example.com</code>)، درخواست‌های API فقط از همان دامنه پذیرفته می‌شوند؛
+          هر متن دیگری فقط برچسب است و محدودیتی ایجاد نمی‌کند.
+          در صورت مشکل، لاگ را ببینید: <code>tail -n 20 /var/www/html/p/log/api.log</code> — یا <code>&debug=1</code> به درخواست اضافه کنید تا دلیل دقیق رد شدن در پاسخ بیاید.
+        </p>
         <div class="table-responsive">
           <table class="table table-sm table-hover align-middle">
             <thead class="table-light"><tr><th>#</th><th>Token</th><th>IP مجاز</th><th>توضیحات</th><th>آخرین استفاده</th><th>عملیات</th></tr></thead>
