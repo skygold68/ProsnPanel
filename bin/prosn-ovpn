@@ -5,8 +5,10 @@
 #  ONE client config for ALL users:  /var/www/html/p/openvpn/client.ovpn
 #  Each user logs in with his own panel username/password (PAM),
 #  the server's DNS is embedded in the config and also pushed.
-#  Per-user connection limit (multiuser) is enforced in real time
-#  by the client-connect hook + killusers.sh (management socket).
+#  Per-user connection limit (multiuser, SHARED between SSH and
+#  OpenVPN) is enforced BEFORE the connection is accepted — by the
+#  prosn-limit-check PAM hook in /etc/pam.d/prosnvpn (written here);
+#  killusers.sh (management socket, minute cron) stays as backstop.
 #
 #  Usage:
 #    prosn-ovpn install [port] [dns]   install server + PKI + client.ovpn
@@ -123,7 +125,11 @@ client-connect $CONNECT_SH
 client-disconnect $DISCONNECT_SH
 push "dhcp-option DNS $DNS"
 push "register-dns"
-keepalive 10 60
+# dead client (app killed, network switch) keeps its CLIENT_LIST row
+# only until the keepalive timeout — 30 s (was 60): with the strict
+# pre-connect limit (prosn-limit-check PAM hook) a crashed client can
+# reconnect itself as soon as its stale row is gone
+keepalive 10 30
 persist-key
 persist-tun
 status $STATUS_LOG 1
@@ -197,11 +203,17 @@ CEOF
 
 write_pam() {
     # only panel-managed accounts (jailed group) may authenticate;
-    # root / system services are rejected even with a valid password
+    # root / system services are rejected even with a valid password.
+    # The LAST auth line is the shared per-user connection limit
+    # (prosn-limit-check): it runs AFTER the password check and
+    # denies authentication when users.multiuser live sessions
+    # (SSH + OpenVPN combined) are already online — the limit is
+    # enforced BEFORE the tunnel is ever set up.
     cat > /etc/pam.d/prosnvpn << 'PAMEOF'
 # ProSn Panel | OpenVPN PAM - only "jailed" (panel-managed) accounts
 auth    requisite   pam_succeed_if.so user ingroup jailed
 @include common-auth
+auth    required    pam_exec.so quiet /usr/local/bin/prosn-limit-check
 account requisite  pam_succeed_if.so user ingroup jailed
 PAMEOF
 }
@@ -316,9 +328,10 @@ cmd_sync() {
     DNS=$(db_dns);   [ -z "$DNS" ] && DNS=$(detect_dns)
     case "$PORT" in ''|*[!0-9]*) PORT=1194 ;; esac
     # full rewrite from the CURRENT template (upgrade-safe): brings the
-    # limit hook, disconnect traffic hook, status log, management socket,
-    # redirect-gateway push and NAT rules to every pre-existing
-    # installation as well
+    # limit hook, disconnect traffic hook, PAM stack (prosn-limit-check
+    # line), status log, management socket, redirect-gateway push and
+    # NAT rules to every pre-existing installation as well
+    write_pam
     write_connect_hook
     write_disconnect_hook
     write_server_conf "$PORT" "$DNS"
