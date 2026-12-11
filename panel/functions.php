@@ -692,7 +692,7 @@ function server_cpu_percent(): int
     [$i1, $t1] = $parse($s1);
     [$i2, $t2] = $parse($s2);
     $dTotal = $t2 - $t1;
-    $dIdle  = $i2 - $t1;
+    $dIdle  = $i2 - $i1;
     if ($dTotal <= 0) return 0;
     return (int)round((1 - $dIdle / $dTotal) * 100);
 }
