@@ -680,7 +680,10 @@ function prosn_create_user(string $username, string $password, array $opts = [])
     if ($username === '' || $password === '') {
         return ['ok' => false, 'error' => 'username and password Required'];
     }
-    if (!preg_match('/^[a-zA-Z][a-zA-Z0-9._-]{1,31}$/', $username)) {
+    /* letter or digit first — bot/reseller usernames often start with
+     * a digit ("12ali34"); all-digit names stay rejected (useradd
+     * refuses them).  Max 32 chars, only [a-z0-9._-]. */
+    if (ctype_digit($username) || !preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,31}$/', $username)) {
         return ['ok' => false, 'error' => 'Invalid Username'];
     }
     if (check_user_exists($username) || system_user_exists($username)) {

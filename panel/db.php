@@ -137,6 +137,21 @@ function today(): string
  *    identity/contact columns are widened to varchar(100)
  * ---------------------------------------------------------- */
 try {
+    /* tokens table MUST always exist — the API dies with a blank 500
+     * when it is missing (DB restored from an older/different panel
+     * without tokens).  Idempotent, same definition as schema.sql. */
+    db_exec("CREATE TABLE IF NOT EXISTS tokens (
+        id          INT          NOT NULL AUTO_INCREMENT,
+        token       VARCHAR(80)  NOT NULL,
+        ip          VARCHAR(64)  NOT NULL DEFAULT '',
+        description VARCHAR(255) NOT NULL DEFAULT '',
+        createdate  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        lastuse     DATETIME     DEFAULT NULL,
+        status      ENUM('true','false') NOT NULL DEFAULT 'true',
+        PRIMARY KEY (id),
+        UNIQUE KEY uniq_token (token)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
     $prosnCols = array_column(db_fetch_all("SHOW COLUMNS FROM setting"), 'Field');
     if (!in_array('tuicport', $prosnCols, true))       db_exec("ALTER TABLE setting ADD COLUMN tuicport INT NOT NULL DEFAULT 0");
     if (!in_array('antihackermax', $prosnCols, true))  db_exec("ALTER TABLE setting ADD COLUMN antihackermax INT NOT NULL DEFAULT 5");
