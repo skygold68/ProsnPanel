@@ -123,7 +123,7 @@ cp "${SRC}/bin/prosn-limit-check" /usr/local/bin/prosn-limit-check
 chmod a+rx /usr/local/bin/prosn /usr/local/bin/prosncheck /usr/local/bin/prosn-ovpn /usr/local/bin/prosn-online /usr/local/bin/prosn-limit-check /var/www/html/p/prosn-traffic.sh /var/www/html/p/killusers.sh
 
 # panel version file (read by prosn / prosncheck)
-cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "1.2" > /var/www/html/p/versionp.txt
+cp "${SRC}/version.txt" /var/www/html/p/versionp.txt 2>/dev/null || echo "2.0" > /var/www/html/p/versionp.txt
 chown www-data:www-data /var/www/html/p/versionp.txt
 
 cat > /usr/local/bin/listen << 'EOF'

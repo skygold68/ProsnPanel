@@ -228,7 +228,7 @@
           (o.proto === 'openvpn'
             ? ' <span class="badge bg-primary">OpenVPN</span>'
             : ' <span class="badge bg-secondary">SSH</span>') +
-          '</td><td>' + (o.ip || '—') + '</td><td>' + (o.pid || '—') + '</td>' +
+          '</td><td dir="ltr">' + (o.ip || '—') + '</td><td class="d-none d-md-table-cell">' + (o.pid || '—') + '</td>' +
           '<td class="dur-cell text-nowrap" data-since="' + (Number(o.since) > 0 ? Number(o.since) : '') + '">' +
             (Number(o.since) > 0 ? durFmt(Date.now() / 1000 - Number(o.since)) : '—') + '</td></tr>'
       ).join('') : '<tr><td colspan="5" class="text-center text-muted py-3">هیچ کاربری آنلاین نیست</td></tr>';
@@ -336,11 +336,12 @@
     document.querySelectorAll('tr[data-username]').forEach(tr => {
       const s = states[tr.dataset.username];
       if (!s) return;
-      /* online badge: "N / multi", red when over the limit */
+      /* online badge: "N / multi", red when over the limit,
+       * pulsing green badge when the user is online */
       const ob = tr.querySelector('.online-badge');
       if (ob) {
         ob.textContent = s.online + ' / ' + s.multi;
-        ob.className = 'badge online-badge ' + (s.over ? 'bg-danger' : 'bg-light text-dark border');
+        ob.className = 'badge online-badge ' + (s.over ? 'bg-danger' : (s.online > 0 ? 'badge-live bg-success' : 'bg-light text-dark border'));
       }
       /* remaining-time cell (subscription start / days left) */
       const rc = tr.querySelector('.rem-cell');
@@ -364,10 +365,42 @@
       }
     });
   };
+  /* ---------- live server stats (cards / health bars / traffic) ----------
+   * everything on the dashboard refreshes IN PLACE every 10 seconds:
+   * stat cards, RAM/CPU/HDD bars, server RX/TX, users traffic — no
+   * page reload, no flicker. */
+  const fmtInt = n => Number(n || 0).toLocaleString('en-US');
+  const setText = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && el.textContent !== String(v)) el.textContent = v;
+  };
+  const setBar = (id, pct) => {
+    const el = document.getElementById(id);
+    if (el) el.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + '%';
+  };
+  const applyStats = (st, onlineCount) => {
+    if (!st) return;
+    setText('statTotal', fmtInt(st.totalUsers));
+    setText('statOnline', fmtInt(onlineCount));
+    setText('statActive', fmtInt(st.activeUsers));
+    if (st.totalUsers != null) setText('statDeactive', fmtInt(Math.max(0, Number(st.totalUsers) - Number(st.activeUsers || 0))));
+    setText('healthMem', st.memPct); setBar('barMem', st.memPct);
+    setText('healthCpu', st.cpuPct); setBar('barCpu', st.cpuPct);
+    setText('healthHdd', st.hddPct); setBar('barHdd', st.hddPct);
+    const rt = document.getElementById('srvTraffic');
+    if (rt && st.serverRxGB != null) rt.innerHTML = '<span>' + st.serverRxGB + '</span> / <span>' + st.serverTxGB + '</span> GB';
+    setText('usersTraffic', st.usersTrafficGB);
+  };
+  const updateLiveStamp = () => {
+    const el = document.getElementById('liveStatus');
+    if (el) el.textContent = 'زنده — آخرین به‌روزرسانی ' + new Date().toLocaleTimeString('fa-IR');
+  };
   const liveTick = () => {
     post({ action: 'online' }).then(r => {
       if (!r.ok || !r.states) return;
       applyStates(r.states, r.onlineCount);
+      applyStats(r.stats, r.onlineCount);
+      updateLiveStamp();
     }).catch(() => {});
   };
   liveTick();

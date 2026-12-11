@@ -251,11 +251,25 @@ switch ($action) {
             ];
         }
 
+        $srvB = server_traffic_bytes();
         json_out([
             'ok'          => true,
             'users'       => $users,
             'states'      => $states,
             'onlineCount' => count($users),
+            /* live server stats — the dashboard cards / health bars /
+             * traffic cards refresh in place every 10 seconds without
+             * a page reload */
+            'stats'       => [
+                'totalUsers'     => (int)db_fetch_value("SELECT COUNT(*) FROM users"),
+                'activeUsers'    => (int)db_fetch_value("SELECT COUNT(*) FROM users WHERE enable = 'true' AND (finishdate IS NULL OR finishdate >= CURDATE() OR finishdate = '2100-01-01')"),
+                'memPct'         => server_memory_percent(),
+                'cpuPct'         => server_cpu_percent(),
+                'hddPct'         => server_disk_percent(),
+                'serverRxGB'     => number_format($srvB['rx'] / 1073741824, 2),
+                'serverTxGB'     => number_format($srvB['tx'] / 1073741824, 2),
+                'usersTrafficGB' => number_format(((int)db_fetch_value("SELECT COALESCE(SUM(upload + download), 0) FROM users")) / 1024, 2),
+            ],
             /* diagnostics: live OpenVPN sessions from the status files,
              * classified into panel usernames (matched) and foreign
              * certificate CNs (unmatched) — the modal shows WHY a
